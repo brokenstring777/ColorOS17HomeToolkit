@@ -25,8 +25,12 @@ final class NavigationServerHooks {
                     if (param.hasThrowable() || !initialized.compareAndSet(false, true)) return;
                     try {
                         Context context = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
+                        // The framework-side preferences are read through the module's provider.
+                        // This must happen even when the launcher version check fails, otherwise
+                        // the framework side would keep the built-in defaults forever.
+                        HookSettings.initializeForSystemServer(
+                                context, new Handler(Looper.getMainLooper()), null);
                         if (!ColorOS17HomeToolkitHook.verifyLauncherVersion(context)) return;
-                        HookSettings.initializeForSystemServer(context, new Handler(Looper.getMainLooper()), null);
                         try {
                             DefaultHomeHook.install(context, loader);
                         } catch (Throwable error) {

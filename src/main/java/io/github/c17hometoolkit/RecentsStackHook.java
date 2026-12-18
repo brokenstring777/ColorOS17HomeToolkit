@@ -21,9 +21,9 @@ final class RecentsStackHook {
     static void install(Context context, ClassLoader loader) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
-            // wq7.c() is the stack capability check, not the global default-home check.
+            // ot7.c() (wq7.c() on 17.5.5) is the stack capability check, not the global default-home check.
             // The vendor style reader and fallback effect engine use this capability separately.
-            Class<?> config = XposedHelpers.findClass("wq7", loader);
+            Class<?> config = XposedHelpers.findClass("ot7", loader);
             Method capability = config.getDeclaredMethod("c");
             if (capability.getReturnType() != boolean.class || !Modifier.isStatic(capability.getModifiers())) return;
             AtomicBoolean logged = new AtomicBoolean();
