@@ -1024,12 +1024,42 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
 
     /**
      * 17.6.4: keep RecentsActivity on a portrait window and let the system apply virtual rotation,
-     * matching the stock launcher. The obfuscated oriented-state classes were renamed in this
-     * build, so only the activity-orientation part is installed here for now.
+     * matching the stock launcher. R8 renamed the 17.5.5 oriented-state symbols:
+     * RecentsActivityInterface un3 -> wo3 (singleton field m), BaseActivityInterface wg0 -> eh0
+     * (boolean field a), RecentsOrientedState cn7 -> bq7 (constructor Context, eh0, boolean).
+     * bq7 copies eh0.a into its own flags; without forcing it true the interface keeps
+     * RecentsActivity in landscape, the portrait lock only produces a sideways fixed-rotation
+     * window and the recents transition never finishes.
      */
     private static void installLandscapeOrientationHook1764(ClassLoader loader) {
         try {
             Class<?> recentsActivityClass = XposedHelpers.findClass("com.android.quickstep.RecentsActivity", loader);
+            Class<?> recentsInterfaceClass = XposedHelpers.findClass("wo3", loader);
+            Class<?> activityInterfaceClass = XposedHelpers.findClass("eh0", loader);
+            Class<?> orientedStateClass = XposedHelpers.findClass("bq7", loader);
+            Field interfaceInstanceField = XposedHelpers.findField(recentsInterfaceClass, "m");
+            Field virtualRotationField = XposedHelpers.findField(activityInterfaceClass, "a");
+            if (virtualRotationField.getType() != boolean.class) {
+                throw new IllegalStateException("17.6.4 oriented-state field type mismatch");
+            }
+            // Patch the RecentsActivity interface singleton for any future oriented-state instance.
+            Object recentsInterface = interfaceInstanceField.get(null);
+            if (recentsInterface != null && HookSettings.fixLandscape()) {
+                virtualRotationField.setBoolean(recentsInterface, true);
+            }
+            XposedHelpers.findAndHookConstructor(
+                    orientedStateClass, Context.class, activityInterfaceClass, boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!HookSettings.fixLandscape()) return;
+                            if (!activityInterfaceClass.isInstance(param.args[1])) return;
+                            try {
+                                virtualRotationField.setBoolean(param.args[1], true);
+                            } catch (Throwable error) {
+                                HookSettings.log(error);
+                            }
+                        }
+                    });
             AtomicBoolean loggedOrientation = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
             XposedHelpers.findAndHookMethod(recentsActivityClass, "onCreate", Bundle.class, new XC_MethodHook() {
@@ -1059,7 +1089,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     }
                 }
             });
-            HookSettings.log(TAG + API_TAG + "installed 17.6.4 landscape orientation hook (RecentsActivity NOSENSOR)");
+            HookSettings.log(TAG + API_TAG + "installed 17.6.4 landscape orientation hook (wo3.m.a + bq7 virtual rotation + RecentsActivity NOSENSOR)");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported 17.6.4 landscape orientation API");
             HookSettings.log(error);
