@@ -29,6 +29,7 @@ import java.util.concurrent.Executors;
 public final class SettingsActivity extends Activity {
     private static final String SOURCE_URL = "https://github.com/raj601822-debug/ColorOS17HomeToolkit";
     private static final long VERIFIED_LAUNCHER_VERSION = 170050005L;
+    private static final long VERIFIED_LAUNCHER_VERSION_1764 = 170060004L;
     private static final Executor RECENTS_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private Button recentsStacked;
@@ -137,7 +138,9 @@ public final class SettingsActivity extends Activity {
         String versionName = launcher.versionName == null ? "?" : launcher.versionName;
         moduleSummary.setText(getString(R.string.module_summary, launcher.packageName,
                 versionName, launcher.getLongVersionCode()));
-        if (launcher.getLongVersionCode() != VERIFIED_LAUNCHER_VERSION) {
+        long launcherCode = launcher.getLongVersionCode();
+        if (launcherCode != VERIFIED_LAUNCHER_VERSION
+                && launcherCode != VERIFIED_LAUNCHER_VERSION_1764) {
             moduleSummary.append("\n\n" + getString(R.string.module_version_mismatch,
                     versionName, launcher.getLongVersionCode()));
         }

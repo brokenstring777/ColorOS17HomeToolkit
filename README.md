@@ -1,8 +1,8 @@
 # ColorOS 17 Home Toolkit
 
-面向 **ColorOS 17（`OplusLauncher 17.5.5`）** 的 Xposed / LSPosed 模块，修复使用第三方桌面（如 **Niagara Launcher**）时缺失原生上滑小窗/分屏手势、横屏手势闪烁与横屏上滑小窗动画割裂、返回桌面可见性异常等问题，并默认启用 **Niagara 锁屏无障碍保活**。所有修复项随模块加载自动生效，设置页不再提供开关。
+面向 **ColorOS 17（`OplusLauncher 17.6.4`，兼容 17.5.5 符号表）** 的 Xposed / LSPosed 模块，修复使用第三方桌面（如 **Niagara Launcher**）时缺失原生上滑小窗/分屏手势、横屏手势闪烁与横屏上滑小窗动画割裂、返回桌面可见性异常等问题，并默认启用 **Niagara 锁屏无障碍保活**。所有修复项随模块加载自动生效，设置页不再提供开关。
 
-> An Xposed/LSPosed module for **ColorOS 17 (`OplusLauncher 17.5.5`)** fixing third-party launcher gestures (Niagara, etc.): restores OEM floating-window/split-screen swipe-up panel, fixes landscape gesture rotation flicker & fractured landscape-to-floating-window transitions, restores Home surface visibility, and keeps the Niagara accessibility service alive by default. Every fix is always on; the settings screen exposes no toggles.
+> An Xposed/LSPosed module for **ColorOS 17 (`OplusLauncher 17.6.4`, with a 17.5.5 symbol table kept for older builds)** fixing third-party launcher gestures (Niagara, etc.): restores OEM floating-window/split-screen swipe-up panel, fixes landscape gesture rotation flicker & fractured landscape-to-floating-window transitions, restores Home surface visibility, and keeps the Niagara accessibility service alive by default. Every fix is always on; the settings screen exposes no toggles.
 
 ---
 
@@ -24,6 +24,7 @@
 - 保活默认常开、不提供开关；需要临时停用时，在 LSPosed 中停用本模块（或取消「系统框架」作用域）后重启。
 
 ### 4. 常驻与可选桌面动画修复（`com.android.launcher`）
+- **launcher 侧补丁的安装时机修复**：LSPosed 的 `handleLoadPackage` 回调发生在 `Application.attach` **之后**，因此原先以 `Application.attach` 作为安装触发点的写法在应用进程里永远等不到回调 —— `com.android.launcher` 侧的 13 个补丁（小窗/分屏面板注入、横屏衔接、图层可见性、最近任务样式等）在部分 LSPosed 版本上**从未安装**，且不报错。现改为以 launcher 自身 APK 中的 `com.android.common.LauncherApplication.onCreate()` 作为触发点（同时保留 `Instrumentation.callApplicationOnCreate` 与 `attach` 作为后备路径），已实测 13 个补丁全部正常安装。
 - **返回桌面图层可见性**：在 `FallbackSwipeHandler.setHomeScaleAndAlpha` 后补齐 `SurfaceProperties.setShow()`。
 - **关闭动画目标保护**：防止底层 Home 被错误纳入 `SWIPE_TO_HOME` 应用关闭缩放动画。
 - **配置变更手势保留**：在 `RecentsActivity` 因配置变更重建时保留当前 `FallbackSwipeHandler`。
@@ -63,11 +64,14 @@
 - 调用方判定以运行时解析的默认 HOME 包名为准（`getHomeActivities`，失败退回 `resolveActivity(CATEGORY_HOME)`），因此 Niagara、系统桌面、其它第三方桌面都适用；写死包名只在解析失败时兜底。
 - 不需要给模块新增 LSPosed 作用域，也不需要额外安装模块或在对话框中手工勾选。找不到目标类/方法时只记录日志并保留原生行为，不影响正常启动。
 
+
 ---
 
 ## 适用环境与版本说明
 
-- **实测环境**：OnePlus / OPPO ColorOS 17（PJZ110），系统桌面 `com.android.launcher` **`17.5.5`（`versionCode = 170050005`）**，第三方桌面 Niagara Launcher。
+- **实测环境**：OnePlus / OPPO ColorOS 17（PJZ110），系统桌面 `com.android.launcher` **`17.6.4`（`versionCode = 170060004`）**，第三方桌面 Niagara Launcher。17.5.5（`170050005`）符号表保留在 `LauncherSymbols` 中。
+- **v1.8.0 变更（17.6.4 适配）**：R8 混淆符号整体重映射——堆叠最近任务能力检查 `wq7.c → ot7.c`、Panorama 守卫 `l28 → h58`、FallbackRecentsView 基类 `io7 → er7`、任务组 `bc4 → id4`、布局引擎 `xu5/av5/w09/zn3 → ix5/lx5/w39/ap3`、任务缩放 `p09 → p39`、手势与表面 `io3 → lp3`、SurfaceProperties `wka → uoa`、Target `w99 → vc9`、设备状态 `b09 → w29`、旋转助手 `pi9 → hm9`、状态回调 `wo6 → nr6`、Home 键服务方法 `H(Z) → I(Z)`、动画管理器 `gra.s → dva.r`、ActivityManagerWrapper `f9 → i9`。触发器面板字段 `a2/X1 → e2/b2`、状态掩码 `r1/c1 → t1/e1`、选中类型 `q2 → u2`、栈按压字段 `k2 → i2`。真机（PJZ110 / ColorOS 17.0.2.300）重启后全部 launcher 侧 hook 安装成功，堆叠样式、任务缩放复位、触发器面板注入与绑定、手势回桌面均已实际触发。**遗留**：17.6.4 的横屏虚拟旋转内部类与横屏延迟拉起 Home 尚未重映射（仅保留 RecentsActivity 竖屏锁定），手势动画中旧 `fo3.D` 的强制 alpha/shift 分支已停用。
+- **v1.7.1 变更**：① 修复 framework 侧偏好读取被系统桌面版本校验门控的问题（此前若桌面版本校验失败，system_server 侧的偏好初始化会一并跳过，导致默认桌面固化等框架侧修复全部失效；现改为先初始化再校验）。② 修复 launcher 侧 13 个补丁从未安装的问题：LSPosed 的 `handleLoadPackage` 回调发生在 `Application.attach` 之后，原先以 `attach` 作为安装触发点在该 LSPosed 版本上永远等不到回调（且不报错），现改用 launcher 自身 APK 的 `com.android.common.LauncherApplication.onCreate()` 触发，并保留 `Instrumentation.callApplicationOnCreate` / `attach` 作为后备路径；已实测小窗/分屏面板注入、横屏衔接、图层可见性、最近任务样式等补丁全部正常安装。
 - **v1.7.0 变更（破坏性，需重装）**：模块更名为 **ColorOS 17 Home Toolkit**，包名由 `io.github.c17launcherfix` 改为 `io.github.c17hometoolkit`，入口类 `ColorOS17HomeToolkitHook`，日志标签 `C17HomeToolkit`，Provider authority `io.github.c17hometoolkit.settings`。包名变化意味着这是一个新应用：需卸载旧模块，在 LSPosed 中重新启用并勾选「系统桌面 + 系统框架」，重启手机。旧版的最近任务样式设置不继承。功能逻辑与 v1.6.3 完全一致。
 - **v1.6.3 变更**：修复应用内返回桌面黑屏（`OplusStartingSurface` 幽灵起始窗口 + 壁纸层被隐藏，见 4.1）。最小优化构建增加图层事务释放和桌面版本诊断，保持守卫判定不变。
 - **v1.6.2 变更**：应用间跳转确认旁路的调用方判定改为运行时解析默认 HOME（`getHomeActivities` → `resolveActivity(CATEGORY_HOME)` 兜底），写死包名仅在解析失败时降级；新增一次性诊断日志（实参类型、`args[3..5]`、HOME 包名与 `arg0.isHome`），便于换机型时一轮定位。

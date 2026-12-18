@@ -37,14 +37,14 @@ final class RecentsTaskScaleHook {
                     "com.android.quickstep.views.c", loader);
             Class<?> taskClass = XposedHelpers.findClass(
                     "com.android.systemui.shared.recents.model.Task", loader);
-            Class<?> orientedStateClass = XposedHelpers.findClass("p09", loader);
+            Class<?> orientedStateClass = XposedHelpers.findClass("p39", loader);
             Class<?> recentsActivityClass = XposedHelpers.findClass(
                     "com.android.quickstep.RecentsActivity", loader);
             Class<?> fallbackRecentsClass = XposedHelpers.findClass(
                     "com.android.quickstep.fallback.FallbackRecentsView", loader);
             Class<?> baseStateClass = XposedHelpers.findClass(
                     "com.android.launcher3.statemanager.BaseState", loader);
-            Class<?> recentsStateClass = XposedHelpers.findClass("w09", loader);
+            Class<?> recentsStateClass = XposedHelpers.findClass("w39", loader);
 
             Method resetTransformsA = stackTaskViewClass.getDeclaredMethod("A");
             Method getMIsStack = stackTaskViewClass.getDeclaredMethod("getMIsStack");
@@ -55,11 +55,11 @@ final class RecentsTaskScaleHook {
             Method setNativeScaleY = taskViewClass.getDeclaredMethod("setNativeScaleY", float.class);
             Method onTransitionComplete = fallbackRecentsClass.getDeclaredMethod(
                     "onStateTransitionComplete", baseStateClass);
-            Method onGestureEnd = fallbackRecentsClass.getDeclaredMethod("B2");
+            Method onGestureEnd = fallbackRecentsClass.getSuperclass().getDeclaredMethod("B2");
 
             Field stackLaunchAnimField = stackTaskViewClass.getDeclaredField("l2");
             Field stackAdjacentAnimField = stackTaskViewClass.getDeclaredField("m2");
-            Field stackPressedField = stackTaskViewClass.getDeclaredField("k2");
+            Field stackPressedField = stackTaskViewClass.getDeclaredField("i2");
             Field launchAnimField = oplusTaskViewClass.getDeclaredField("r1");
             Field adjacentAnimField = oplusTaskViewClass.getDeclaredField("L1");
             Field snapshotScaleField = taskViewClass.getDeclaredField("J");
