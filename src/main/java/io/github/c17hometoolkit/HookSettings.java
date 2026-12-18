@@ -144,6 +144,44 @@ final class HookSettings {
         return true;
     }
 
+    /**
+     * TEMPORARY measurement override for the home-gesture delay A/B attribution.
+     *
+     * <p>Reads a global setting once per process so it can be flipped on a running device without
+     * a rebuild:
+     * <pre>
+     * adb shell settings put global c17_debug_defer_home 0   # show the home surface early
+     * adb shell settings put global c17_debug_defer_home 1   # keep the current deferral
+     * adb shell am force-stop com.android.launcher           # pick up the new value
+     * </pre>
+     * Default is the current behaviour (defer on). Remove this block once the attribution is done.
+     */
+    private static Boolean debugDeferOverride;
+
+    private static boolean debugDeferOverride() {
+        if (debugDeferOverride == null) {
+            boolean value = true;
+            Context ctx = context;
+            if (ctx != null) {
+                try {
+                    value = android.provider.Settings.Global.getInt(
+                            ctx.getContentResolver(), "c17_debug_defer_home", 1) != 0;
+                } catch (Throwable ignored) {
+                    value = true;
+                }
+            }
+            debugDeferOverride = value;
+        }
+        return debugDeferOverride;
+    }
+
+    /** True when the home surface should be deferred (current default behaviour). */
+    static boolean deferHomeSurfaceForDebug() {
+        return debugDeferOverride();
+    }
+
+
+
     static boolean keepDefaultHome() {
         return true;
     }

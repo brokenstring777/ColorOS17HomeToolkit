@@ -20,10 +20,10 @@ final class RecentsHomeCardHook {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
             Class<?> fallback = XposedHelpers.findClass("com.android.quickstep.fallback.FallbackRecentsView", loader);
-            Class<?> groups = XposedHelpers.findClass("bc4", loader);
+            Class<?> groups = XposedHelpers.findClass("id4", loader);
             Class<?> endTargetClass = XposedHelpers.findClass(
                     "com.android.quickstep.GestureState$GestureEndTarget", loader);
-            Class<?> remoteTargetClass = XposedHelpers.findClass("wya", loader);
+            Class<?> remoteTargetClass = XposedHelpers.findClass("m2b", loader);
             Field first = groups.getDeclaredField("a");
             Field second = groups.getDeclaredField("b");
             Class<?> taskClass = first.getType();
@@ -31,10 +31,10 @@ final class RecentsHomeCardHook {
             Field intent = key.getType().getDeclaredField("baseIntent");
             Field homeTaskField = fallback.getDeclaredField("C6");
             Field endTargetRecentsField = endTargetClass.getDeclaredField("q");
-            Method bind = fallback.getSuperclass().getDeclaredMethod("N1", ArrayList.class);
-            Method shouldAddStub = fallback.getDeclaredMethod("W2", Array.newInstance(taskClass, 0).getClass());
+            Method bind = fallback.getDeclaredMethod("N1", ArrayList.class);
+            Method shouldAddStub = fallback.getDeclaredMethod("X2", Array.newInstance(taskClass, 0).getClass());
             Method prepareGestureEnd = fallback.getDeclaredMethod(
-                    "E2", AnimatorSet.class, endTargetClass, Array.newInstance(remoteTargetClass, 0).getClass());
+                    "F2", AnimatorSet.class, endTargetClass, Array.newInstance(remoteTargetClass, 0).getClass());
             Method getHomeTaskView = fallback.getDeclaredMethod("getHomeTaskView");
             Method setCurrentTask = fallback.getDeclaredMethod("setCurrentTask", int.class);
             if (second.getType() != taskClass || intent.getType() != Intent.class

@@ -14,6 +14,8 @@ package io.github.c17hometoolkit;
 final class LauncherSymbols {
     /** Present in OplusLauncher 17.5.5 (versionCode 170050005). */
     static final long V17_5_5 = 170050005L;
+    /** Present in OplusLauncher 17.6.4 (versionCode 170060004). */
+    static final long V17_6_4 = 170060004L;
 
     /** Bare-named predicate class that decides whether the multi-trigger panel is bound. */
     final String predicateClass;
@@ -63,8 +65,26 @@ final class LauncherSymbols {
             "X",
             "io7");
 
+    /**
+     * OplusLauncher 17.6.4. R8 renamed the predicate fields and moved the fallback recents view
+     * base from io7 to er7; the trigger panel field moved from a2/X1 to e2/b2. The synthetic
+     * predicate g0 now carries only the handler in field a (no case selector).
+     */
+    private static final LauncherSymbols V17_6_4_SYMBOLS = new LauncherSymbols(
+            "g0",
+            "com.oplus.quickstep.gesture.c",
+            "i3",
+            null,
+            "a",
+            "e2",
+            "b2",
+            "B",
+            "X",
+            "er7");
+
     /** Newest known table row; unverified builds still benefit from per-hook structural checks. */
     static LauncherSymbols forVersion(long versionCode) {
+        if (versionCode == V17_6_4) return V17_6_4_SYMBOLS;
         return V17_5_5_SYMBOLS;
     }
 
