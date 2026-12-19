@@ -346,6 +346,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     bindIfFallback(param.thisObject, true);
                 }
             });
+            if (activeVersionCode == LauncherSymbols.V17_6_4) {
+                TriggerFocusHook.install(loader, multiTriggerClass);
+            }
             HookSettings.log(TAG + API_TAG + "installed trigger panel hook (g0.test -> MultiTriggerPanelView)");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported trigger panel API; no trigger panel hook installed");
