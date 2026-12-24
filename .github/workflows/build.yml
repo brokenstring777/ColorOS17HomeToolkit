@@ -37,6 +37,7 @@ jobs:
           javac --release 11 -encoding UTF-8 -d /tmp/c17_tests \
             src/main/java/io/github/c17hometoolkit/*Policy.java \
             src/main/java/io/github/c17hometoolkit/RecentsStyle.java \
+            src/main/java/io/github/c17hometoolkit/LauncherSymbols.java \
             tests/*.java
           for f in tests/*.java; do
             cls="io.github.c17hometoolkit.$(basename "$f" .java)"
