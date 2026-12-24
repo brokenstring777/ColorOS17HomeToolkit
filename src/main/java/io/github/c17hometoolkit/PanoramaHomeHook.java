@@ -19,12 +19,12 @@ final class PanoramaHomeHook {
 
     private PanoramaHomeHook() {}
 
-    static void install(ClassLoader loader) {
+    static void install(ClassLoader loader, LauncherSymbols symbols) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
-            Class<?> homeObserver = XposedHelpers.findClass("h58", loader);
-            Method refreshHome = homeObserver.getDeclaredMethod("n");
-            Method currentHome = homeObserver.getDeclaredMethod("a");
+            Class<?> homeObserver = XposedHelpers.findClass(symbols.homeObserverClass, loader);
+            Method refreshHome = homeObserver.getDeclaredMethod(symbols.homeObserverRefreshMethod);
+            Method currentHome = homeObserver.getDeclaredMethod(symbols.homeObserverCurrentMethod);
             Method putString = Settings.Secure.class.getDeclaredMethod("putString",
                     ContentResolver.class, String.class, String.class);
             if (refreshHome.getReturnType() != void.class || Modifier.isStatic(refreshHome.getModifiers())

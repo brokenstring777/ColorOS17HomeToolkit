@@ -70,9 +70,10 @@
 ## 适用环境与版本说明
 
 - **实测环境**：OnePlus / OPPO ColorOS 17（PJZ110），系统桌面 `com.android.launcher` **`17.6.4`（`versionCode = 170060004`）**，第三方桌面 Niagara Launcher。17.5.5（`170050005`）符号表保留在 `LauncherSymbols` 中。
+- **v1.8.3 变更（符号收口、离线自动探测与补齐 17.6.4 横屏小窗延迟拉起 Home）**：① 将全部 `com.android.launcher` 侧 R8 混淆符号收口到 [LauncherSymbols.java](src/main/java/io/github/c17hometoolkit/LauncherSymbols.java)（命名 `Builder` + `baseBuilder` + `build1755()`/`build1764()`），消除分散在各 Hook 文件中的硬编码短名与版本三元分支；② 修正 `forVersion()` 未知版本回退方向（改为回退到最新表 `17.6.4`），并按历史提交恢复 5 个 Hook 的 `17.5.5` 映射（消除混写）；③ 新增离线符号探测脚本 [tools/find_launcher_symbols.py](tools/find_launcher_symbols.py)（基于 `androguard`，不膨胀 APK，支持 `--verify` / `--emit-java`）、[tests/LauncherSymbolsTest.java](tests/LauncherSymbolsTest.java) 及维护指南 [PORTING.md](PORTING.md)；④ 补齐 `17.6.4` 的面板复位（`t59.s1` + `er7.L2()`）与横屏小窗/分屏延迟拉起 Home（`lp3.M2(ip3, vc9)` + `c.g1(hac, Runnable)` + `s97.onAnimationCancel` + `gesture.c.z1` + `i79.j` + `j94.c`），旧 `fo3.D` 覆写分支仍保持停用。PJZ110 / `OplusLauncher 17.6.4` 实测：144/144 符号校验 0 差异，10 组单测全绿，横屏上滑切小窗两次完整触发 `deferred Home launch → 32768 transition → zoom-finish (delay=260ms)` 且零崩溃。
 - **v1.8.2 变更（修复竖屏打开应用上滑切小窗时出现「一大一小」两张卡片）**：在 Niagara 等第三方桌面下，从应用上滑并把手指停在浮窗目标上时，原生桌面的正常画面是只显示当前应用卡片（背景虚化），而 `FallbackRecentsView` 仍保留堆叠的其他任务卡，导致旧任务（如微信）以另一张更大的卡片留在背景，盖住壁纸并与当前卡片重叠。新增 `TriggerFocusHook`：在 17.6.4 的触发面板选择动画监听 `t97.onAnimationStart` 显示非零目标类型时，将除运行任务卡外的其他 `OplusStackTaskView` 暂时设为 `INVISIBLE`，取消选择、面板 reset 或手势结束时恢复原可见性。真机（PJZ110 / OplusLauncher 17.6.4，Niagara）实测：手指停在「松手切换为浮窗」时仅显示当前时钟卡片，松手后正常缩成右上角浮窗并恢复桌面，其他任务卡可见性也随之复位。
 - **v1.8.1 变更（修复横屏应用切后台画面异常）**：在横屏应用内上滑切后台时，v1.8.0 只给 `RecentsActivity` 设了 `NOSENSOR`，却未开启虚拟旋转，`RecentsActivity` 被 WindowManager 以固定旋转变换按竖屏缓冲渲染在横屏显示上，`RecentsController.start` 后转场一直不结束（`app switch boost timeout, transition isPlaying:true`），最近任务界面侧转并卡住。v1.8.1 补齐 17.6.4 的 R8 映射：`RecentsActivityInterface` `wo3.m`、`BaseActivityInterface` `eh0.a`、`RecentsOrientedState` `bq7(Context, eh0, boolean)`，在加载时和构造前把活动接口的虚拟旋转标志置为 `true`。真机 PJZ110 / OplusLauncher 17.6.4：从 B 站直播横屏全屏上滑切后台，转场约 1.1s 内正常结束（`RecentsController.finishInner` / `cleanup`），显示回到竖屏 Niagara 桌面，不再停留在侧转的最近任务画面。
-- **v1.8.0 变更（17.6.4 适配）**：R8 混淆符号整体重映射——堆叠最近任务能力检查 `wq7.c → ot7.c`、Panorama 守卫 `l28 → h58`、FallbackRecentsView 基类 `io7 → er7`、任务组 `bc4 → id4`、布局引擎 `xu5/av5/w09/zn3 → ix5/lx5/w39/ap3`、任务缩放 `p09 → p39`、手势与表面 `io3 → lp3`、SurfaceProperties `wka → uoa`、Target `w99 → vc9`、设备状态 `b09 → w29`、旋转助手 `pi9 → hm9`、状态回调 `wo6 → nr6`、Home 键服务方法 `H(Z) → I(Z)`、动画管理器 `gra.s → dva.r`、ActivityManagerWrapper `f9 → i9`。触发器面板字段 `a2/X1 → e2/b2`、状态掩码 `r1/c1 → t1/e1`、选中类型 `q2 → u2`、栈按压字段 `k2 → i2`。真机（PJZ110 / ColorOS 17.0.2.300）重启后全部 launcher 侧 hook 安装成功，堆叠样式、任务缩放复位、触发器面板注入与绑定、手势回桌面均已实际触发。**遗留**：17.6.4 的横屏延迟拉起 Home 尚未重映射，手势动画中旧 `fo3.D` 的强制 alpha/shift 分支已停用（横屏虚拟旋转已在 v1.8.1 补齐）。
+- **v1.8.0 变更（17.6.4 适配）**：R8 混淆符号整体重映射——堆叠最近任务能力检查 `wq7.c → ot7.c`、Panorama 守卫 `l28 → h58`、FallbackRecentsView 基类 `io7 → er7`、任务组 `bc4 → id4`、布局引擎 `xu5/av5/w09/zn3 → ix5/lx5/w39/ap3`、任务缩放 `p09 → p39`、手势与表面 `io3 → lp3`、SurfaceProperties `wka → uoa`、Target `w99 → vc9`、设备状态 `b09 → w29`、旋转助手 `pi9 → hm9`、状态回调 `wo6 → nr6`、Home 键服务方法 `H(Z) → I(Z)`、动画管理器 `gra.s → dva.r`、ActivityManagerWrapper `f9 → i9`。触发器面板字段 `a2/X1 → e2/b2`、状态掩码 `r1/c1 → t1/e1`、选中类型 `q2 → u2`、栈按压字段 `k2 → i2`。真机（PJZ110 / ColorOS 17.0.2.300）重启后全部 launcher 侧 hook 安装成功，堆叠样式、任务缩放复位、触发器面板注入与绑定、手势回桌面均已实际触发。**遗留**：手势动画中旧 `fo3.D` 的强制 alpha/shift 覆写分支仍保持停用（横屏虚拟旋转已在 v1.8.1 补齐，横屏延迟拉起 Home 与面板复位已在 v1.8.3 补齐）。
 - **v1.7.1 变更**：① 修复 framework 侧偏好读取被系统桌面版本校验门控的问题（此前若桌面版本校验失败，system_server 侧的偏好初始化会一并跳过，导致默认桌面固化等框架侧修复全部失效；现改为先初始化再校验）。② 修复 launcher 侧 13 个补丁从未安装的问题：LSPosed 的 `handleLoadPackage` 回调发生在 `Application.attach` 之后，原先以 `attach` 作为安装触发点在该 LSPosed 版本上永远等不到回调（且不报错），现改用 launcher 自身 APK 的 `com.android.common.LauncherApplication.onCreate()` 触发，并保留 `Instrumentation.callApplicationOnCreate` / `attach` 作为后备路径；已实测小窗/分屏面板注入、横屏衔接、图层可见性、最近任务样式等补丁全部正常安装。
 - **v1.7.0 变更（破坏性，需重装）**：模块更名为 **ColorOS 17 Home Toolkit**，包名由 `io.github.c17launcherfix` 改为 `io.github.c17hometoolkit`，入口类 `ColorOS17HomeToolkitHook`，日志标签 `C17HomeToolkit`，Provider authority `io.github.c17hometoolkit.settings`。包名变化意味着这是一个新应用：需卸载旧模块，在 LSPosed 中重新启用并勾选「系统桌面 + 系统框架」，重启手机。旧版的最近任务样式设置不继承。功能逻辑与 v1.6.3 完全一致。
 - **v1.6.3 变更**：修复应用内返回桌面黑屏（`OplusStartingSurface` 幽灵起始窗口 + 壁纸层被隐藏，见 4.1）。最小优化构建增加图层事务释放和桌面版本诊断，保持守卫判定不变。
@@ -82,7 +83,7 @@
 - **v1.5.4 变更**：桌面侧同时支持 `com.android.launcher` 与 `com.oppo.launcher`；版本号不符时不再整体放弃 hook，改由每个 hook 自校验结构、失败只禁用自己；混淆符号集中到 `LauncherSymbols` 版本表；最近任务样式改用 Root→Shizuku 双通道；无障碍保活新增 force-stop 观察式恢复与抖动抑制；设置页新增「复制诊断信息 / 打开源码」并补英文资源。
 - **v1.5.3 变更**：移除横滑任务排序功能（`QuickSwitchHook` / `QuickSwitchServer` / `SwipeTaskPromotion` 及其单测全部删除，system_server 侧不再注册相关广播），底部横滑恢复系统原生行为。
 - **v1.5.2 变更**：全部修复项改为默认启用并移除设置页开关（设置页仅保留最近任务样式），避免误关造成半修复状态；旧版本中手动关闭过的项目在升级后同样恢复启用。
-- **版本安全保护**：桌面侧 Hook 依赖 `OplusLauncher 17.5.5` 的 R8 混淆符号。模块启动时会读取并记录 `com.android.launcher` 的 `versionCode`；**版本不匹配时不会整体放弃 hook**——每个 hook 自行校验结构（字段/方法类型、静态性、父类 token），符号错位时只禁用该 hook 并保留其余修复，不会导致系统桌面崩溃。
+- **版本安全保护**：桌面侧 Hook 的 R8 混淆符号统一收口在 `LauncherSymbols`（当前已验证 `OplusLauncher 17.6.4` 与 `17.5.5`）。模块启动时会读取并记录 `com.android.launcher` 的 `versionCode`；**版本不匹配时不会整体放弃 hook**——每个 hook 自行校验结构（字段/方法类型、静态性、父类 token），符号错位时只禁用该 hook 并保留其余修复，不会导致系统桌面崩溃。
 - **桌面侧 Hook 的逐项校验**：小窗面板、横屏衔接、最近任务、缩略图与缩放修复各自独立安装，任一结构不匹配只影响自己；系统框架侧 Hook（`SystemServerHook` / `NiagaraAccessibilityGuard`）针对未混淆的 `com.android.server.wm.*` 与 `com.android.server.accessibility.*` 类，跨小版本兼容性相对更好，但仍建议在 ColorOS 17 实测使用。
 
 ---
@@ -161,9 +162,9 @@ KEYSTORE=/path/to/your.jks KEY_ALIAS=your_alias KEYSTORE_PASS=... KEY_PASS=... \
 
 ## 欢迎贡献 (Contributing)
 
-非常欢迎提 Issue 和 PR！目前最欢迎的改进方向：
+非常欢迎提 Issue 和 PR！新版本适配流程、维护分层边界及离线符号探测脚本用法见 [PORTING.md](PORTING.md)。目前最欢迎的改进方向：
 
-1. **多版本 `OplusLauncher` 适配**：补充其他 ColorOS 16/17 `OplusLauncher` 版本的混淆符号映射，或引入 DexKit / 字节码特征动态查找以摆脱硬编码版本号。
+1. **多版本 `OplusLauncher` 适配**：使用 `tools/find_launcher_symbols.py` 生成新版 `LauncherSymbols` 映射表提交 PR，或评估在未来面向多版本发布时引入 DexKit + 空结果缓存。
 2. **自定义无障碍保活目标**：在设置页支持用户自选需要保活的第三方桌面或工具类无障碍服务，不再局限于 Niagara。
 3. **更多机型 / 折叠屏 / 平板验证**：完善大屏设备下的判断分支与实测反馈。
 

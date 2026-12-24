@@ -26,7 +26,7 @@ final class RecentsTaskScaleHook {
 
     private RecentsTaskScaleHook() {}
 
-    static void install(Context app, ClassLoader loader) {
+    static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
             Class<?> stackTaskViewClass = XposedHelpers.findClass(
@@ -37,35 +37,37 @@ final class RecentsTaskScaleHook {
                     "com.android.quickstep.views.c", loader);
             Class<?> taskClass = XposedHelpers.findClass(
                     "com.android.systemui.shared.recents.model.Task", loader);
-            Class<?> orientedStateClass = XposedHelpers.findClass("p39", loader);
+            Class<?> orientedStateClass = XposedHelpers.findClass(symbols.taskOrientedStateClass, loader);
             Class<?> recentsActivityClass = XposedHelpers.findClass(
                     "com.android.quickstep.RecentsActivity", loader);
             Class<?> fallbackRecentsClass = XposedHelpers.findClass(
                     "com.android.quickstep.fallback.FallbackRecentsView", loader);
             Class<?> baseStateClass = XposedHelpers.findClass(
                     "com.android.launcher3.statemanager.BaseState", loader);
-            Class<?> recentsStateClass = XposedHelpers.findClass("w39", loader);
+            Class<?> recentsStateClass = XposedHelpers.findClass(symbols.recentsStateClass, loader);
 
-            Method resetTransformsA = stackTaskViewClass.getDeclaredMethod("A");
+            Method resetTransformsA = stackTaskViewClass.getDeclaredMethod(symbols.taskViewResetMethod);
             Method getMIsStack = stackTaskViewClass.getDeclaredMethod("getMIsStack");
-            Method bindTask = oplusTaskViewClass.getDeclaredMethod("D", taskClass, orientedStateClass);
+            Method bindTask = oplusTaskViewClass.getDeclaredMethod(symbols.taskBindMethod, taskClass, orientedStateClass);
             Method getNativeScaleX = taskViewClass.getDeclaredMethod("getNativeScaleX");
             Method getNativeScaleY = taskViewClass.getDeclaredMethod("getNativeScaleY");
             Method setNativeScaleX = taskViewClass.getDeclaredMethod("setNativeScaleX", float.class);
             Method setNativeScaleY = taskViewClass.getDeclaredMethod("setNativeScaleY", float.class);
             Method onTransitionComplete = fallbackRecentsClass.getDeclaredMethod(
                     "onStateTransitionComplete", baseStateClass);
-            Method onGestureEnd = fallbackRecentsClass.getSuperclass().getDeclaredMethod("B2");
+            Class<?> gestureEndOwner = symbols.recentsGestureEndOnSuper
+                    ? fallbackRecentsClass.getSuperclass() : fallbackRecentsClass;
+            Method onGestureEnd = gestureEndOwner.getDeclaredMethod(symbols.recentsGestureEndMethod);
 
-            Field stackLaunchAnimField = stackTaskViewClass.getDeclaredField("l2");
-            Field stackAdjacentAnimField = stackTaskViewClass.getDeclaredField("m2");
-            Field stackPressedField = stackTaskViewClass.getDeclaredField("i2");
-            Field launchAnimField = oplusTaskViewClass.getDeclaredField("r1");
-            Field adjacentAnimField = oplusTaskViewClass.getDeclaredField("L1");
-            Field snapshotScaleField = taskViewClass.getDeclaredField("J");
-            Field activityField = taskViewClass.getDeclaredField("L");
-            Field stateDefaultField = recentsStateClass.getDeclaredField("j");
-            Field stateHomeField = recentsStateClass.getDeclaredField("m");
+            Field stackLaunchAnimField = stackTaskViewClass.getDeclaredField(symbols.stackLaunchAnimField);
+            Field stackAdjacentAnimField = stackTaskViewClass.getDeclaredField(symbols.stackAdjacentAnimField);
+            Field stackPressedField = stackTaskViewClass.getDeclaredField(symbols.stackPressedField);
+            Field launchAnimField = oplusTaskViewClass.getDeclaredField(symbols.oplusTaskLaunchAnimField);
+            Field adjacentAnimField = oplusTaskViewClass.getDeclaredField(symbols.oplusTaskAdjacentAnimField);
+            Field snapshotScaleField = taskViewClass.getDeclaredField(symbols.taskSnapshotScaleField);
+            Field activityField = taskViewClass.getDeclaredField(symbols.taskActivityField);
+            Field stateDefaultField = recentsStateClass.getDeclaredField(symbols.recentsStateDefaultField);
+            Field stateHomeField = recentsStateClass.getDeclaredField(symbols.recentsStateHomeField);
 
             if (resetTransformsA.getReturnType() != void.class
                     || getMIsStack.getReturnType() != boolean.class

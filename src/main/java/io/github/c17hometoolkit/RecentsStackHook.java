@@ -18,13 +18,13 @@ final class RecentsStackHook {
 
     private RecentsStackHook() {}
 
-    static void install(Context context, ClassLoader loader) {
+    static void install(Context context, ClassLoader loader, LauncherSymbols symbols) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
-            // ot7.c() (wq7.c() on 17.5.5) is the stack capability check, not the global default-home check.
+            // Stack capability check (e.g., wq7.c on 17.5.5, ot7.c on 17.6.4), not the global default-home check.
             // The vendor style reader and fallback effect engine use this capability separately.
-            Class<?> config = XposedHelpers.findClass("ot7", loader);
-            Method capability = config.getDeclaredMethod("c");
+            Class<?> config = XposedHelpers.findClass(symbols.stackConfigClass, loader);
+            Method capability = config.getDeclaredMethod(symbols.stackCapabilityMethod);
             if (capability.getReturnType() != boolean.class || !Modifier.isStatic(capability.getModifiers())) return;
             AtomicBoolean logged = new AtomicBoolean();
             XposedBridge.hookMethod(capability, new XC_MethodHook() {

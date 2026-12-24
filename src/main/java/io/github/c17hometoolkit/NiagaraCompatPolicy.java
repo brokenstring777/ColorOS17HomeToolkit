@@ -11,9 +11,9 @@ final class NiagaraCompatPolicy {
     private NiagaraCompatPolicy() {}
 
     /**
-     * Launcher-side hooks already run behind ColorOS17HomeToolkitHook.verifyLauncherVersion
-     * (OplusLauncher versionCode == 170050005) and strict reflection checks, so gating on
-     * model + API level avoids silently breaking on minor security-patch OTA builds.
+     * Launcher-side hooks run behind ColorOS17HomeToolkitHook.verifyLauncherVersion and strict
+     * reflection checks backed by LauncherSymbols, so gating on model + API level avoids silently
+     * breaking on minor security-patch OTA builds.
      */
     static boolean matchesTargetRuntime(String model, int sdk) {
         return TARGET_MODEL.equals(model) && sdk == TARGET_SDK;

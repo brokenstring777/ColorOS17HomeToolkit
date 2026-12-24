@@ -24,19 +24,19 @@ import de.robv.android.xposed.XposedHelpers;
 final class TriggerFocusHook {
     private TriggerFocusHook() {}
 
-    static void install(ClassLoader loader, Class<?> multiTriggerClass) {
+    static void install(ClassLoader loader, Class<?> multiTriggerClass, LauncherSymbols symbols) {
         try {
-            Class<?> listenerClass = XposedHelpers.findClass("t97", loader);
-            Class<?> handlerClass = XposedHelpers.findClass("com.oplus.quickstep.gesture.c", loader);
-            Class<?> recentsViewBase = XposedHelpers.findClass("t59", loader);
-            Field handlerField = listenerClass.getDeclaredField("r");
-            Field selectedTypeField = listenerClass.getDeclaredField("q");
-            Field recentsField = XposedHelpers.findField(handlerClass, "Y");
+            Class<?> listenerClass = XposedHelpers.findClass(symbols.triggerListenerClass, loader);
+            Class<?> handlerClass = XposedHelpers.findClass(symbols.swipeHandlerClass, loader);
+            Class<?> recentsViewBase = XposedHelpers.findClass(symbols.triggerFocusRecentsBaseClass, loader);
+            Field handlerField = listenerClass.getDeclaredField(symbols.triggerListenerHandlerField);
+            Field selectedTypeField = listenerClass.getDeclaredField(symbols.triggerListenerTypeField);
+            Field recentsField = XposedHelpers.findField(handlerClass, symbols.fallbackRecentsFieldOnSwipe);
             Method getAllTaskViews = recentsViewBase.getDeclaredMethod("getAllTaskViews");
             Method getRunningTaskView = recentsViewBase.getDeclaredMethod("getRunningTaskView");
             Method getCurrentPageTaskView = recentsViewBase.getDeclaredMethod("getCurrentPageTaskView");
-            Method panelReset = multiTriggerClass.getDeclaredMethod("b");
-            Method resetTriggerPanel = handlerClass.getDeclaredMethod("i2");
+            Method panelReset = multiTriggerClass.getDeclaredMethod(symbols.panelResetMethod);
+            Method resetTriggerPanel = handlerClass.getDeclaredMethod(symbols.resetTriggerPanelMethod);
             if (selectedTypeField.getType() != int.class || recentsField.getType() != recentsViewBase) {
                 throw new IllegalStateException("trigger focus field type mismatch");
             }
@@ -61,7 +61,7 @@ final class TriggerFocusHook {
                                 Object handler = handlerField.get(p.thisObject);
                                 if (handler == null) return;
                                 Object recents = recentsField.get(handler);
-                                if (recents == null) { if (type == 0) return; else return; }
+                                if (recents == null) return;
                                 if (type == 0) {
                                     restore(recents, hidden);
                                     return;

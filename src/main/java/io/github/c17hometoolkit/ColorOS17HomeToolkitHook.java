@@ -50,13 +50,11 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     private static final String API_TAG = "v1.6 ";
     /** Stock OplusLauncher package names across ColorOS builds. */
     private static final String[] TARGET_PACKAGES = {DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT};
-    private static final long EXPECTED_VERSION_CODE = 170050005L;
-    private static final long SUPPORTED_VERSION_CODE = 170060004L;
     private static final String PANEL_TAG = "c17_injected_multi_trigger_panel";
     /** Launcher package of the process being hooked; a single desktop process at a time. */
     private static volatile String activePackage = TARGET_PACKAGES[0];
     /** versionCode of the hooked launcher, used to pick the obfuscation symbol table. */
-    private static volatile long activeVersionCode = LauncherSymbols.V17_5_5;
+    private static volatile long activeVersionCode = LauncherSymbols.V17_6_4;
 
     static boolean isTargetPackage(String name) {
         for (String target : TARGET_PACKAGES) {
@@ -152,19 +150,21 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
         if (!verifyLauncherVersion(app)) {
             return;
         }
-        RecentsStackHook.install(app, loader);
-        RecentsLayoutPresetHook.install(app, loader);
-        PanoramaHomeHook.install(loader);
-        RecentsHomeCardHook.install(app, loader);
-        RecentsThumbnailHook.install(app, loader);
-        RecentsTaskScaleHook.install(app, loader);
-        installLandscapeFixHook(loader);
-        installTriggerPanelHook(loader, LauncherSymbols.forVersion(activeVersionCode));
-        installSurfaceHook(loader);
-        installHomeTargetHook(loader);
-        installConfigurationHook(loader);
-        installHomeKeyHook(loader);
-        installGestureAnimationHook(loader);
+        LauncherSymbols symbols = LauncherSymbols.forVersion(activeVersionCode);
+        HookSettings.log(TAG + "using launcher symbol table: " + symbols.versionLabel);
+        RecentsStackHook.install(app, loader, symbols);
+        RecentsLayoutPresetHook.install(app, loader, symbols);
+        PanoramaHomeHook.install(loader, symbols);
+        RecentsHomeCardHook.install(app, loader, symbols);
+        RecentsThumbnailHook.install(app, loader, symbols);
+        RecentsTaskScaleHook.install(app, loader, symbols);
+        installLandscapeFixHook(loader, symbols);
+        installTriggerPanelHook(loader, symbols);
+        installSurfaceHook(loader, symbols);
+        installHomeTargetHook(loader, symbols);
+        installConfigurationHook(loader, symbols);
+        installHomeKeyHook(loader, symbols);
+        installGestureAnimationHook(loader, symbols);
     }
 
     /**
@@ -178,11 +178,11 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
         try {
             PackageInfo pi = app.getPackageManager().getPackageInfo(pkg, 0);
             long code = pi.getLongVersionCode();
-            boolean known = code == EXPECTED_VERSION_CODE || code == SUPPORTED_VERSION_CODE;
+            boolean known = LauncherSymbols.isKnownVersion(code);
             activeVersionCode = code;
             HookSettings.log(TAG + "loaded in " + pkg + " versionName=" + pi.versionName
                     + " versionCode=" + code
-                    + (known ? " (verified build)" : " (unverified build: hooks install defensively)"));
+                    + (known ? " (verified build)" : " (unverified build: falling back to newest table, hooks validate defensively)"));
             return true;
         } catch (Throwable error) {
             HookSettings.log(TAG + "failed to read launcher PackageInfo; skipping hooks");
@@ -346,10 +346,11 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     bindIfFallback(param.thisObject, true);
                 }
             });
-            if (activeVersionCode == LauncherSymbols.V17_6_4) {
-                TriggerFocusHook.install(loader, multiTriggerClass);
+            if (symbols.hasTriggerFocus()) {
+                TriggerFocusHook.install(loader, multiTriggerClass, symbols);
             }
-            HookSettings.log(TAG + API_TAG + "installed trigger panel hook (g0.test -> MultiTriggerPanelView)");
+            HookSettings.log(TAG + API_TAG + "installed trigger panel hook (" + symbols.predicateClass
+                    + ".test -> MultiTriggerPanelView)");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported trigger panel API; no trigger panel hook installed");
             HookSettings.log(error);
@@ -365,21 +366,20 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
      * With DEFER_HOME_SURFACE the extra show is limited to the settled state (alpha/scale == 1) and
      * re-issued once when the gesture finishes, so the surface is never left hidden.
      */
-    private static void installSurfaceHook(ClassLoader loader) {
+    private static void installSurfaceHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
-            boolean v1764 = activeVersionCode == LauncherSymbols.V17_6_4;
-            Class<?> fallback = XposedHelpers.findClass(v1764 ? "lp3" : "io3", loader);
-            Class<?> swipeBase = XposedHelpers.findClass("com.oplus.quickstep.gesture.c", loader);
+            Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);
+            Class<?> swipeBase = XposedHelpers.findClass(symbols.swipeHandlerClass, loader);
             if (!swipeBase.isAssignableFrom(fallback)) {
-                throw new IllegalStateException("io3 superclass mismatch");
+                throw new IllegalStateException(symbols.fallbackSwipeClass + " superclass mismatch");
             }
-            Class<?> properties = XposedHelpers.findClass(v1764 ? "uoa" : "wka", loader);
-            Class<?> target = XposedHelpers.findClass(v1764 ? "vc9" : "w99", loader);
-            Method show = XposedHelpers.findMethodExact(properties, "m");
-            Method transform = XposedHelpers.findMethodExact(fallback, v1764 ? "L2" : "K2",
+            Class<?> properties = XposedHelpers.findClass(symbols.surfacePropertiesClass, loader);
+            Class<?> target = XposedHelpers.findClass(symbols.remoteTargetClass, loader);
+            Method show = XposedHelpers.findMethodExact(properties, symbols.surfaceShowMethod);
+            Method transform = XposedHelpers.findMethodExact(fallback, symbols.homeTransformMethod,
                     properties, target, float.class, float.class);
-            Method endRunningAnim = XposedHelpers.findMethodExact(swipeBase, "u", boolean.class);
-            Method finishToHome = XposedHelpers.findMethodExact(swipeBase, "v");
+            Method endRunningAnim = XposedHelpers.findMethodExact(swipeBase, symbols.endRunningAnimMethod, boolean.class);
+            Method finishToHome = XposedHelpers.findMethodExact(swipeBase, symbols.finishToHomeMethod);
 
             Handler mainHandler = new Handler(Looper.getMainLooper());
             WeakHashMap<Object, Object> lastProperties = new WeakHashMap<>();
@@ -464,7 +464,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             XposedBridge.hookMethod(endRunningAnim, finishShow);
             XposedBridge.hookMethod(finishToHome, finishShow);
 
-            HookSettings.log(TAG + API_TAG + "installed surface hook (io3.K2 -> wka.m, defer="
+            HookSettings.log(TAG + API_TAG + "installed surface hook ("
+                    + symbols.fallbackSwipeClass + "." + symbols.homeTransformMethod + " -> "
+                    + symbols.surfacePropertiesClass + "." + symbols.surfaceShowMethod + ", defer="
                     + HookSettings.deferHomeSurfaceForDebug() + ")");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported surface API; no surface hook installed");
@@ -473,39 +475,39 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Hook 3: Defensive exclusion of HOME target from RectTransformHelper (i69) isAppTarget (h).
+     * Hook 3: Defensive exclusion of HOME target from RectTransformHelper isAppTarget.
      */
-    private static void installHomeTargetHook(ClassLoader loader) {
+    private static void installHomeTargetHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
-            boolean v1764 = activeVersionCode == LauncherSymbols.V17_6_4;
-            Class<?> helper = XposedHelpers.findClass(v1764 ? "h99" : "i69", loader);
-            Class<?> target = XposedHelpers.findClass(v1764 ? "vc9" : "w99", loader);
-            Class<?> observer = XposedHelpers.findClass(v1764 ? "h58" : "l28", loader);
-            Method isOtherDesk = XposedHelpers.findMethodExact(observer, "b");
-            Field animType = XposedHelpers.findField(helper, "e");
-            Field activityType = XposedHelpers.findField(target, "s");
+            Class<?> helper = XposedHelpers.findClass(symbols.rectTransformHelperClass, loader);
+            Class<?> target = XposedHelpers.findClass(symbols.remoteTargetClass, loader);
+            Class<?> observer = XposedHelpers.findClass(symbols.homeObserverClass, loader);
+            Method isOtherDesk = XposedHelpers.findMethodExact(observer, symbols.homeObserverIsOtherDeskMethod);
+            Field animType = XposedHelpers.findField(helper, symbols.rectTransformAnimTypeField);
+            Field activityType = XposedHelpers.findField(target, symbols.remoteTargetActivityTypeField);
             if (activityType.getType() != int.class) {
-                throw new IllegalStateException("w99.s type mismatch");
+                throw new IllegalStateException(symbols.remoteTargetClass + "." + symbols.remoteTargetActivityTypeField + " type mismatch");
             }
             Object swipeToHome = null;
-            if (v1764) {
-                Class<?> animTypeClass = XposedHelpers.findClass(
-                        "com.oplus.animation.core.controller.AnimationType", loader);
+            boolean useEnumRef = LauncherSymbols.isNonEmpty(symbols.swipeToHomeEnumClass)
+                    && LauncherSymbols.isNonEmpty(symbols.swipeToHomeEnumField);
+            if (useEnumRef) {
+                Class<?> animTypeClass = XposedHelpers.findClass(symbols.swipeToHomeEnumClass, loader);
                 if (animType.getType() != animTypeClass) {
-                    throw new IllegalStateException("h99.e type mismatch");
+                    throw new IllegalStateException(symbols.rectTransformHelperClass + "." + symbols.rectTransformAnimTypeField + " type mismatch");
                 }
-                swipeToHome = XposedHelpers.getStaticObjectField(animTypeClass, "A");
+                swipeToHome = XposedHelpers.getStaticObjectField(animTypeClass, symbols.swipeToHomeEnumField);
                 if (swipeToHome == null) throw new IllegalStateException("SWIPE_TO_HOME missing");
             }
             final Object expectedAnim = swipeToHome;
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
-            XposedHelpers.findAndHookMethod(helper, "h", int.class, target, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod(helper, symbols.rectTransformIsAppTargetMethod, int.class, target, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get() || param.hasThrowable() || !Boolean.TRUE.equals(param.getResult())) return;
                     try {
-                        boolean isSwipeToHome = v1764
+                        boolean isSwipeToHome = useEnumRef
                                 ? animType.get(param.thisObject) == expectedAnim
                                 : "SWIPE_TO_HOME".equals(String.valueOf(animType.get(param.thisObject)));
                         if (activityType.getInt(param.args[1]) == 2
@@ -521,7 +523,8 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     }
                 }
             });
-            HookSettings.log(TAG + API_TAG + "installed home target hook (i69.h)");
+            HookSettings.log(TAG + API_TAG + "installed home target hook ("
+                    + symbols.rectTransformHelperClass + "." + symbols.rectTransformIsAppTargetMethod + ")");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported home target API; no home target hook installed");
             HookSettings.log(error);
@@ -531,29 +534,28 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     /**
      * Hook 4: Preserve FallbackSwipeHandler across RecentsActivity configuration recreation.
      */
-    private static void installConfigurationHook(ClassLoader loader) {
+    private static void installConfigurationHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
-            boolean v1764 = activeVersionCode == LauncherSymbols.V17_6_4;
             Class<?> lifecycle = XposedHelpers.findClass("com.android.quickstep.AbsSwipeUpHandler$1", loader);
-            Class<?> swipeBase = XposedHelpers.findClass("com.oplus.quickstep.gesture.c", loader);
-            Class<?> absSwipe = swipeBase.getSuperclass(); // i3
-            Class<?> fallback = XposedHelpers.findClass(v1764 ? "lp3" : "io3", loader);
-            Class<?> states = XposedHelpers.findClass(v1764 ? "nr6" : "wo6", loader);
+            Class<?> swipeBase = XposedHelpers.findClass(symbols.swipeHandlerClass, loader);
+            Class<?> absSwipe = swipeBase.getSuperclass();
+            Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);
+            Class<?> states = XposedHelpers.findClass(symbols.stateCallbackClass, loader);
 
-            Field owner = XposedHelpers.findField(lifecycle, "c"); // this$0
-            Field activityField = XposedHelpers.findField(absSwipe, "X"); // mActivity
-            Field recentsField = XposedHelpers.findField(absSwipe, "Y"); // mRecentsView
-            Field stateField = XposedHelpers.findField(absSwipe, "b0"); // mStateCallback
-            Field controllerField = XposedHelpers.findField(absSwipe, "V"); // mRecentsAnimationController
-            Field initField = XposedHelpers.findField(absSwipe, "E"); // mActivityInitListener (e9)
+            Field owner = XposedHelpers.findField(lifecycle, symbols.lifecycleOwnerField); // this$0
+            Field activityField = XposedHelpers.findField(absSwipe, symbols.swipeActivityField); // mActivity
+            Field recentsField = XposedHelpers.findField(absSwipe, symbols.fallbackRecentsFieldOnSwipe); // mRecentsView
+            Field stateField = XposedHelpers.findField(absSwipe, symbols.swipeStateCallbackField); // mStateCallback
+            Field controllerField = XposedHelpers.findField(absSwipe, symbols.swipeRecentsControllerField); // mRecentsAnimationController
+            Field initField = XposedHelpers.findField(absSwipe, symbols.swipeActivityInitField); // mActivityInitListener
             Field registered = XposedHelpers.findField(initField.getType(), "mIsRegistered");
-            Field triggerPanelField = XposedHelpers.findField(swipeBase, v1764 ? "e2" : "a2"); // t97
-            Field uiStatesField = XposedHelpers.findField(absSwipe, v1764 ? "t1" : "r1"); // LAUNCHER_UI_STATES
-            Field invalidatedField = XposedHelpers.findField(absSwipe, v1764 ? "e1" : "c1"); // STATE_HANDLER_INVALIDATED
-            Field rawStateField = XposedHelpers.findField(states, "e"); // mState
-            Method setState = XposedHelpers.findMethodExact(states, "i", int.class); // setStateOnUiThread
-            Method resetListeners = XposedHelpers.findMethodExact(absSwipe, "f0"); // resetLauncherListeners
-            Method initStates = XposedHelpers.findMethodExact(absSwipe, "K"); // initStateCallbacks
+            Field triggerPanelField = XposedHelpers.findField(swipeBase, symbols.triggerPanelField);
+            Field uiStatesField = XposedHelpers.findField(absSwipe, symbols.swipeUiStatesField); // LAUNCHER_UI_STATES
+            Field invalidatedField = XposedHelpers.findField(absSwipe, symbols.swipeInvalidatedField); // STATE_HANDLER_INVALIDATED
+            Field rawStateField = XposedHelpers.findField(states, symbols.stateCallbackRawField); // mState
+            Method setState = XposedHelpers.findMethodExact(states, symbols.stateCallbackSetMethod, int.class); // setStateOnUiThread
+            Method resetListeners = XposedHelpers.findMethodExact(absSwipe, symbols.swipeResetListenersMethod); // resetLauncherListeners
+            Method initStates = XposedHelpers.findMethodExact(absSwipe, symbols.swipeInitStatesMethod); // initStateCallbacks
 
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
@@ -616,29 +618,28 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     /**
      * Hook 5: OplusBaseTouchInteractionService (q97) simulateUpSlide (H).
      */
-    private static void installHomeKeyHook(ClassLoader loader) {
+    private static void installHomeKeyHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
-            boolean v1764 = activeVersionCode == LauncherSymbols.V17_6_4;
             Class<?> tisClass = XposedHelpers.findClass("com.android.quickstep.TouchInteractionService", loader);
-            Class<?> service = tisClass.getSuperclass(); // q97
-            Class<?> observerClass = XposedHelpers.findClass(v1764 ? "h58" : "l28", loader);
-            Class<?> deviceClass = XposedHelpers.findClass(v1764 ? "w29" : "b09", loader);
-            Class<?> animMgrClass = XposedHelpers.findClass(v1764 ? "dva" : "gra", loader);
-            Class<?> amwClass = XposedHelpers.findClass(v1764 ? "i9" : "f9", loader);
+            Class<?> service = tisClass.getSuperclass();
+            Class<?> observerClass = XposedHelpers.findClass(symbols.homeObserverClass, loader);
+            Class<?> deviceClass = XposedHelpers.findClass(symbols.deviceStateClass, loader);
+            Class<?> animMgrClass = XposedHelpers.findClass(symbols.taskAnimManagerClass, loader);
+            Class<?> amwClass = XposedHelpers.findClass(symbols.amwClass, loader);
 
-            Field observerField = XposedHelpers.findField(service, "w"); // l28
-            Field sameField = XposedHelpers.findField(observerClass, "o"); // mIsHomeAndOverviewSame
-            Field homeIntentField = XposedHelpers.findField(observerClass, "g"); // mHomeIntent
-            Method getDeviceState = XposedHelpers.findMethodExact(service, v1764 ? "h" : "g"); // -> b09
-            Method isButtonNavMode = XposedHelpers.findMethodExact(deviceClass, "f"); // -> boolean
-            Method getTaskAnimMgr = XposedHelpers.findMethodExact(service, v1764 ? "m" : "l"); // -> gra
-            Method isRecentsRunning = XposedHelpers.findMethodExact(animMgrClass, v1764 ? "r" : "s"); // -> boolean
-            Field amwInstanceField = XposedHelpers.findField(amwClass, "c"); // static f9
-            Method getRunningTask = XposedHelpers.findMethodExact(amwClass, "l", boolean.class);
+            Field observerField = XposedHelpers.findField(service, symbols.tisObserverField);
+            Field sameField = XposedHelpers.findField(observerClass, symbols.homeObserverSameField); // mIsHomeAndOverviewSame
+            Field homeIntentField = XposedHelpers.findField(observerClass, symbols.homeObserverIntentField); // mHomeIntent
+            Method getDeviceState = XposedHelpers.findMethodExact(service, symbols.tisGetDeviceStateMethod);
+            Method isButtonNavMode = XposedHelpers.findMethodExact(deviceClass, symbols.deviceIsButtonNavMethod); // -> boolean
+            Method getTaskAnimMgr = XposedHelpers.findMethodExact(service, symbols.tisGetTaskAnimMgrMethod);
+            Method isRecentsRunning = XposedHelpers.findMethodExact(animMgrClass, symbols.taskAnimRunningMethod); // -> boolean
+            Field amwInstanceField = XposedHelpers.findField(amwClass, symbols.amwInstanceField);
+            Method getRunningTask = XposedHelpers.findMethodExact(amwClass, symbols.amwGetRunningTaskMethod, boolean.class);
 
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
-            XposedHelpers.findAndHookMethod(service, v1764 ? "I" : "H", boolean.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod(service, symbols.tisSimulateUpSlideMethod, boolean.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!Boolean.TRUE.equals(param.args[0])) return;
@@ -698,48 +699,50 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
      * Strictly guarded so active trigger-panel selections (floating window / split screen / capsule)
      * are NEVER skipped.
      */
-    private static void installGestureAnimationHook(ClassLoader loader) {
+    private static void installGestureAnimationHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
-            boolean v1764 = activeVersionCode == LauncherSymbols.V17_6_4;
-            Class<?> swipeBase = XposedHelpers.findClass("com.oplus.quickstep.gesture.c", loader);
-            Class<?> absSwipe = swipeBase.getSuperclass(); // i3
-            Class<?> logicBase = absSwipe.getSuperclass(); // nna
-            Class<?> fallback = XposedHelpers.findClass(v1764 ? "lp3" : "io3", loader);
-            Class<?> deviceClass = XposedHelpers.findClass(v1764 ? "w29" : "b09", loader);
-            Class<?> rotHelperClass = XposedHelpers.findClass(v1764 ? "hm9" : "pi9", loader);
-            Class<?> targetClass = XposedHelpers.findClass(v1764 ? "vc9" : "w99", loader);
+            Class<?> swipeBase = XposedHelpers.findClass(symbols.swipeHandlerClass, loader);
+            Class<?> absSwipe = swipeBase.getSuperclass();
+            Class<?> logicBase = absSwipe.getSuperclass();
+            Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);
+            Class<?> deviceClass = XposedHelpers.findClass(symbols.deviceStateClass, loader);
+            Class<?> rotHelperClass = XposedHelpers.findClass(symbols.rotHelperClass, loader);
+            Class<?> targetClass = XposedHelpers.findClass(symbols.remoteTargetClass, loader);
             Class<?> targetArrayClass = Array.newInstance(targetClass, 0).getClass();
             Class<?> endTarget = XposedHelpers.findClass(
                     "com.android.quickstep.GestureState$GestureEndTarget", loader);
 
             Method animate = XposedHelpers.findMethodExact(
-                    swipeBase, "D0",
+                    swipeBase, symbols.swipeAnimateMethod,
                     float.class, float.class, long.class, Interpolator.class,
                     endTarget, PointF.class, boolean.class, boolean.class);
-            Method finish = XposedHelpers.findMethodExact(swipeBase, "u", boolean.class); // endRunningWindowAnim
-            Method handleTaskAppeared = XposedHelpers.findMethodExact(fallback, "y1", targetArrayClass);
-            Field deviceField = XposedHelpers.findField(logicBase, "s"); // b09
-            Method isFullyGestural = XposedHelpers.findMethodExact(deviceClass, "g"); // isFullyGesturalNavMode
-            Field rotHelperField = XposedHelpers.findField(deviceClass, "c"); // pi9
-            Method getActiveRotation = XposedHelpers.findMethodExact(rotHelperClass, "c"); // int
-            Field displayRotationField = XposedHelpers.findField(rotHelperClass, "r"); // int
-            Field isLandscapeField = v1764 ? null : XposedHelpers.findField(swipeBase, "x1"); // boolean
-            Field pendingHomeFactoryField = XposedHelpers.findField(fallback, v1764 ? "R3" : "N3"); // fo3 / Lip3
-            Field targetActivityTypeField = XposedHelpers.findField(targetClass, "s"); // int
-            Field parallelField = XposedHelpers.findField(absSwipe, "o0"); // Animator mParallelRunningAnim
-            Field triggerSelectedTypeField = XposedHelpers.findField(swipeBase, v1764 ? "u2" : "q2"); // int (0 = none)
-            final Field isInSelectedField = v1764 ? null
-                    : findStaticBooleanField(XposedHelpers.findClass("k49", loader), "k");
+            Method finish = XposedHelpers.findMethodExact(swipeBase, symbols.endRunningAnimMethod, boolean.class); // endRunningWindowAnim
+            Method handleTaskAppeared = XposedHelpers.findMethodExact(fallback, symbols.fallbackTaskAppearedMethod, targetArrayClass);
+            Field deviceField = XposedHelpers.findField(logicBase, symbols.logicDeviceField);
+            Method isFullyGestural = XposedHelpers.findMethodExact(deviceClass, symbols.deviceIsGesturalMethod); // isFullyGesturalNavMode
+            Field rotHelperField = XposedHelpers.findField(deviceClass, symbols.deviceRotHelperField);
+            Method getActiveRotation = XposedHelpers.findMethodExact(rotHelperClass, symbols.rotHelperActiveRotMethod); // int
+            Field displayRotationField = XposedHelpers.findField(rotHelperClass, symbols.rotHelperDisplayRotField); // int
+            Field isLandscapeField = LauncherSymbols.isNonEmpty(symbols.swipeIsLandscapeField)
+                    ? XposedHelpers.findField(swipeBase, symbols.swipeIsLandscapeField) : null;
+            Field pendingHomeFactoryField = XposedHelpers.findField(fallback, symbols.fallbackPendingHomeFactoryField);
+            Field targetActivityTypeField = XposedHelpers.findField(targetClass, symbols.remoteTargetActivityTypeField); // int
+            Field parallelField = XposedHelpers.findField(absSwipe, symbols.swipeParallelAnimField); // Animator mParallelRunningAnim
+            Field triggerSelectedTypeField = XposedHelpers.findField(swipeBase, symbols.triggerSelectedTypeField); // int (0 = none)
+            final Field isInSelectedField = (LauncherSymbols.isNonEmpty(symbols.selectedFlagClass)
+                    && LauncherSymbols.isNonEmpty(symbols.selectedFlagField))
+                    ? findStaticBooleanField(XposedHelpers.findClass(symbols.selectedFlagClass, loader), symbols.selectedFlagField)
+                    : null;
             Class<?> factory = null;
             Field factoryOwner = null, factoryAlpha = null, factoryShift = null;
             Method updateValue = null;
-            if (!v1764) {
-                factory = XposedHelpers.findClass("fo3", loader);
-                Class<?> animatedFloat = XposedHelpers.findClass("gh", loader);
-                factoryOwner = XposedHelpers.findField(factory, "C"); // io3
-                factoryAlpha = XposedHelpers.findField(factory, "t"); // gh mHomeAlpha
-                factoryShift = XposedHelpers.findField(factory, "u"); // gh mVerticalShiftForScale
-                updateValue = XposedHelpers.findMethodExact(animatedFloat, "f", float.class);
+            if (symbols.hasHomeFactoryOverride()) {
+                factory = XposedHelpers.findClass(symbols.homeFactoryClass, loader);
+                Class<?> animatedFloat = XposedHelpers.findClass(symbols.animatedFloatClass, loader);
+                factoryOwner = XposedHelpers.findField(factory, symbols.homeFactoryOwnerField);
+                factoryAlpha = XposedHelpers.findField(factory, symbols.homeFactoryAlphaField); // mHomeAlpha
+                factoryShift = XposedHelpers.findField(factory, symbols.homeFactoryShiftField); // mVerticalShiftForScale
+                updateValue = XposedHelpers.findMethodExact(animatedFloat, symbols.animatedFloatUpdateMethod, float.class);
             }
 
             Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -858,10 +861,10 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 }
             });
 
-            if (!v1764 && factory != null) {
+            if (symbols.hasHomeFactoryOverride() && factory != null) {
                 final Field ownerF = factoryOwner, alphaF = factoryAlpha, shiftF = factoryShift;
                 final Method updateF = updateValue;
-                XposedHelpers.findAndHookMethod(factory, "D", float.class, new XC_MethodHook() {
+                XposedHelpers.findAndHookMethod(factory, symbols.homeFactoryUpdateMethod, float.class, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (failed.get() || !HookSettings.skipGestures()) return;
@@ -881,8 +884,10 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     }
                 });
             }
-            HookSettings.log(TAG + API_TAG + "installed gesture animation hook (D0 + y1"
-                    + (v1764 ? "" : " + fo3.D") + ")");
+            HookSettings.log(TAG + API_TAG + "installed gesture animation hook ("
+                    + symbols.swipeAnimateMethod + " + " + symbols.fallbackTaskAppearedMethod
+                    + (symbols.hasHomeFactoryOverride()
+                            ? " + " + symbols.homeFactoryClass + "." + symbols.homeFactoryUpdateMethod : "") + ")");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported gesture animation API; no gesture animation hook installed");
             HookSettings.log(error);
@@ -903,54 +908,45 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
      *   MultiTriggerPanelView/SplitFloatParams (g6a) to double-rotate by 90/270 deg on an already-landscape canvas.
      * - Also io7.K2() (OplusRecentsView.reset) only resets MultiTriggerPanelView when s1 instanceof Launcher.
      */
-    private static void installLandscapeFixHook(ClassLoader loader) {
-        if (activeVersionCode == LauncherSymbols.V17_6_4) {
-            installLandscapeOrientationHook1764(loader);
-            return;
-        }
+    private static void installLandscapeFixHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
             Class<?> recentsActivityClass = XposedHelpers.findClass("com.android.quickstep.RecentsActivity", loader);
-            Class<?> un3Class = XposedHelpers.findClass("un3", loader);
-            Class<?> wg0Class = XposedHelpers.findClass("wg0", loader);
-            Class<?> bo9Class = XposedHelpers.findClass("bo9", loader);
-            Class<?> cn7Class = XposedHelpers.findClass("cn7", loader);
-            Class<?> io7Class = XposedHelpers.findClass("io7", loader);
-            Class<?> u29Class = XposedHelpers.findClass("u29", loader);
-            Class<?> multiTriggerClass = XposedHelpers.findClass(
-                    "com.oplus.quickstep.rapidreaction.widget.MultiTriggerPanelView", loader);
+            Class<?> recentsInterfaceClass = XposedHelpers.findClass(symbols.recentsActivityInterfaceClass, loader);
+            Class<?> activityInterfaceClass = XposedHelpers.findClass(symbols.baseActivityInterfaceClass, loader);
+            Class<?> orientedStateClass = XposedHelpers.findClass(symbols.orientedStateClass, loader);
 
-            Field un3InstanceField = XposedHelpers.findField(un3Class, "m");
-            Field wg0VirtualRotField = XposedHelpers.findField(wg0Class, "a");
-            Method isFoldOrTablet = XposedHelpers.findMethodExact(bo9Class, "d");
-            Field recentsActivityField = XposedHelpers.findField(u29Class, "s1");
-            Method getDragLayer = XposedHelpers.findMethodExact(recentsActivityClass, "getDragLayer");
-            Field panelAlreadyResetField = XposedHelpers.findField(multiTriggerClass, "C");
-            Method panelResetMethod = XposedHelpers.findMethodExact(multiTriggerClass, "b");
-
-            if (wg0VirtualRotField.getType() != boolean.class
-                    || panelAlreadyResetField.getType() != boolean.class) {
+            Field interfaceInstanceField = XposedHelpers.findField(
+                    recentsInterfaceClass, symbols.recentsInterfaceInstanceField);
+            Field virtualRotationField = XposedHelpers.findField(
+                    activityInterfaceClass, symbols.virtualRotationField);
+            if (virtualRotationField.getType() != boolean.class) {
                 throw new IllegalStateException("landscape hook field type mismatch");
             }
 
-            // Patch singleton un3.m immediately for any future RecentsOrientedState / TaskViewSimulator.
-            Object un3Instance = un3InstanceField.get(null);
-            if (un3Instance != null && !Boolean.TRUE.equals(isFoldOrTablet.invoke(null))
-                    && HookSettings.fixLandscape()) {
-                wg0VirtualRotField.setBoolean(un3Instance, true);
+            final Method isFoldOrTablet = symbols.hasFoldHelper()
+                    ? XposedHelpers.findMethodExact(
+                            XposedHelpers.findClass(symbols.foldHelperClass, loader), symbols.foldHelperCheckMethod)
+                    : null;
+
+            // Patch RecentsActivityInterface singleton immediately for future RecentsOrientedState / TaskViewSimulator.
+            Object recentsInterface = interfaceInstanceField.get(null);
+            boolean isLargeScreen = isFoldOrTablet != null && Boolean.TRUE.equals(isFoldOrTablet.invoke(null));
+            if (recentsInterface != null && !isLargeScreen && HookSettings.fixLandscape()) {
+                virtualRotationField.setBoolean(recentsInterface, true);
             }
 
             AtomicBoolean loggedOrientation = new AtomicBoolean();
-            AtomicBoolean loggedPanelReset = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
 
             XposedHelpers.findAndHookConstructor(
-                    cn7Class, Context.class, wg0Class, boolean.class, new XC_MethodHook() {
+                    orientedStateClass, Context.class, activityInterfaceClass, boolean.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (failed.get() || !un3Class.isInstance(param.args[1])) return;
+                            if (failed.get() || !HookSettings.fixLandscape()) return;
+                            if (!recentsInterfaceClass.isInstance(param.args[1])) return;
                             try {
-                                if (Boolean.TRUE.equals(isFoldOrTablet.invoke(null))) return;
-                                wg0VirtualRotField.setBoolean(param.args[1], HookSettings.fixLandscape());
+                                if (isFoldOrTablet != null && Boolean.TRUE.equals(isFoldOrTablet.invoke(null))) return;
+                                virtualRotationField.setBoolean(param.args[1], true);
                             } catch (Throwable error) {
                                 reportFailure(failed, "landscape oriented-state", error);
                             }
@@ -963,7 +959,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         protected void afterHookedMethod(MethodHookParam param) {
                             if (failed.get() || !HookSettings.fixLandscape()) return;
                             try {
-                                if (Boolean.TRUE.equals(isFoldOrTablet.invoke(null))) return;
+                                if (isFoldOrTablet != null && Boolean.TRUE.equals(isFoldOrTablet.invoke(null))) return;
                                 ((Activity) param.thisObject).setRequestedOrientation(
                                         ActivityInfo.SCREEN_ORIENTATION_NOSENSOR);
                                 if (loggedOrientation.compareAndSet(false, true)) {
@@ -982,7 +978,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                             if (failed.get() || !recentsActivityClass.isInstance(param.thisObject)
                                     || !HookSettings.fixLandscape()) return;
                             try {
-                                if (Boolean.TRUE.equals(isFoldOrTablet.invoke(null))) return;
+                                if (isFoldOrTablet != null && Boolean.TRUE.equals(isFoldOrTablet.invoke(null))) return;
                                 int req = (Integer) param.args[0];
                                 if (req == ActivityInfo.SCREEN_ORIENTATION_LOCKED
                                         || req == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
@@ -994,107 +990,55 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         }
                     });
 
-            XposedHelpers.findAndHookMethod(io7Class, "K2", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (failed.get() || param.hasThrowable()) return;
-                    try {
-                        Object activity = recentsActivityField.get(param.thisObject);
-                        if (!recentsActivityClass.isInstance(activity)) return;
-                        View dragLayer = (View) getDragLayer.invoke(activity);
-                        if (!(dragLayer instanceof ViewGroup)) return;
-                        View panel = dragLayer.findViewWithTag(PANEL_TAG);
-                        if (panel != null && multiTriggerClass.isInstance(panel)
-                                && !panelAlreadyResetField.getBoolean(panel)) {
-                            panelResetMethod.invoke(panel);
-                            if (loggedPanelReset.compareAndSet(false, true)) {
-                                HookSettings.log(TAG + "reset injected MultiTriggerPanelView on RecentsView.reset (io7.K2)");
-                            }
-                        }
-                    } catch (Throwable error) {
-                        reportFailure(failed, "landscape panel reset", error);
-                    }
+            if (symbols.hasPanelReset()) {
+                Class<?> recentsViewBase = XposedHelpers.findClass(symbols.recentsViewBaseClass, loader);
+                Class<?> recentsOwnerClass = XposedHelpers.findClass(symbols.recentsViewActivityOwnerClass, loader);
+                Class<?> multiTriggerClass = XposedHelpers.findClass(
+                        "com.oplus.quickstep.rapidreaction.widget.MultiTriggerPanelView", loader);
+                Field recentsActivityField = XposedHelpers.findField(recentsOwnerClass, symbols.recentsViewActivityField);
+                Method getDragLayer = XposedHelpers.findMethodExact(recentsActivityClass, "getDragLayer");
+                Field panelAlreadyResetField = XposedHelpers.findField(multiTriggerClass, symbols.panelAlreadyResetField);
+                Method panelResetMethod = XposedHelpers.findMethodExact(multiTriggerClass, symbols.panelResetMethod);
+                if (panelAlreadyResetField.getType() != boolean.class) {
+                    throw new IllegalStateException("panel reset field type mismatch");
                 }
-            });
+                AtomicBoolean loggedPanelReset = new AtomicBoolean();
+                XposedHelpers.findAndHookMethod(recentsViewBase, symbols.recentsViewResetMethod, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (failed.get() || param.hasThrowable()) return;
+                        try {
+                            Object activity = recentsActivityField.get(param.thisObject);
+                            if (!recentsActivityClass.isInstance(activity)) return;
+                            View dragLayer = (View) getDragLayer.invoke(activity);
+                            if (!(dragLayer instanceof ViewGroup)) return;
+                            View panel = dragLayer.findViewWithTag(PANEL_TAG);
+                            if (panel != null && multiTriggerClass.isInstance(panel)
+                                    && !panelAlreadyResetField.getBoolean(panel)) {
+                                panelResetMethod.invoke(panel);
+                                if (loggedPanelReset.compareAndSet(false, true)) {
+                                    HookSettings.log(TAG + "reset injected MultiTriggerPanelView on RecentsView.reset ("
+                                            + symbols.recentsViewBaseClass + "." + symbols.recentsViewResetMethod + ")");
+                                }
+                            }
+                        } catch (Throwable error) {
+                            reportFailure(failed, "landscape panel reset", error);
+                        }
+                    }
+                });
+            }
 
-            HookSettings.log(TAG + API_TAG + "installed landscape fix hook (un3.a + RecentsActivity NOSENSOR + io7.K2 reset)");
-            installLandscapeFloatingHomeDeferHook(loader);
+            HookSettings.log(TAG + API_TAG + "installed landscape fix hook ("
+                    + symbols.recentsActivityInterfaceClass + "." + symbols.recentsInterfaceInstanceField + "."
+                    + symbols.virtualRotationField + " + " + symbols.orientedStateClass
+                    + " + RecentsActivity NOSENSOR"
+                    + (symbols.hasPanelReset() ? " + " + symbols.recentsViewBaseClass + "." + symbols.recentsViewResetMethod + " reset" : "")
+                    + ")");
+            if (symbols.hasDeferredHomeLaunch()) {
+                installLandscapeFloatingHomeDeferHook(loader, symbols);
+            }
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported landscape fix API; no landscape hook installed");
-            HookSettings.log(error);
-        }
-    }
-
-    /**
-     * 17.6.4: keep RecentsActivity on a portrait window and let the system apply virtual rotation,
-     * matching the stock launcher. R8 renamed the 17.5.5 oriented-state symbols:
-     * RecentsActivityInterface un3 -> wo3 (singleton field m), BaseActivityInterface wg0 -> eh0
-     * (boolean field a), RecentsOrientedState cn7 -> bq7 (constructor Context, eh0, boolean).
-     * bq7 copies eh0.a into its own flags; without forcing it true the interface keeps
-     * RecentsActivity in landscape, the portrait lock only produces a sideways fixed-rotation
-     * window and the recents transition never finishes.
-     */
-    private static void installLandscapeOrientationHook1764(ClassLoader loader) {
-        try {
-            Class<?> recentsActivityClass = XposedHelpers.findClass("com.android.quickstep.RecentsActivity", loader);
-            Class<?> recentsInterfaceClass = XposedHelpers.findClass("wo3", loader);
-            Class<?> activityInterfaceClass = XposedHelpers.findClass("eh0", loader);
-            Class<?> orientedStateClass = XposedHelpers.findClass("bq7", loader);
-            Field interfaceInstanceField = XposedHelpers.findField(recentsInterfaceClass, "m");
-            Field virtualRotationField = XposedHelpers.findField(activityInterfaceClass, "a");
-            if (virtualRotationField.getType() != boolean.class) {
-                throw new IllegalStateException("17.6.4 oriented-state field type mismatch");
-            }
-            // Patch the RecentsActivity interface singleton for any future oriented-state instance.
-            Object recentsInterface = interfaceInstanceField.get(null);
-            if (recentsInterface != null && HookSettings.fixLandscape()) {
-                virtualRotationField.setBoolean(recentsInterface, true);
-            }
-            XposedHelpers.findAndHookConstructor(
-                    orientedStateClass, Context.class, activityInterfaceClass, boolean.class, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!HookSettings.fixLandscape()) return;
-                            if (!activityInterfaceClass.isInstance(param.args[1])) return;
-                            try {
-                                virtualRotationField.setBoolean(param.args[1], true);
-                            } catch (Throwable error) {
-                                HookSettings.log(error);
-                            }
-                        }
-                    });
-            AtomicBoolean loggedOrientation = new AtomicBoolean();
-            AtomicBoolean failed = new AtomicBoolean();
-            XposedHelpers.findAndHookMethod(recentsActivityClass, "onCreate", Bundle.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (failed.get() || !HookSettings.fixLandscape()) return;
-                    try {
-                        ((Activity) param.thisObject).setRequestedOrientation(
-                                ActivityInfo.SCREEN_ORIENTATION_NOSENSOR);
-                        if (loggedOrientation.compareAndSet(false, true)) {
-                            HookSettings.log(TAG + "locked RecentsActivity to portrait (NOSENSOR) on 17.6.4");
-                        }
-                    } catch (Throwable error) {
-                        reportFailure(failed, "landscape onCreate", error);
-                    }
-                }
-            });
-            XposedHelpers.findAndHookMethod(Activity.class, "setRequestedOrientation", int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (failed.get() || !recentsActivityClass.isInstance(param.thisObject)
-                            || !HookSettings.fixLandscape()) return;
-                    int req = (Integer) param.args[0];
-                    if (req == ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                            || req == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-                        param.args[0] = ActivityInfo.SCREEN_ORIENTATION_NOSENSOR;
-                    }
-                }
-            });
-            HookSettings.log(TAG + API_TAG + "installed 17.6.4 landscape orientation hook (wo3.m.a + bq7 virtual rotation + RecentsActivity NOSENSOR)");
-        } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported 17.6.4 landscape orientation API");
             HookSettings.log(error);
         }
     }
@@ -1114,52 +1058,50 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Hook 7b: Defer FallbackSwipeHandler.startHomeActivity (io3.L2) when releasing a landscape swipe-up
-     * into floating window (q2 == 1) or split screen (q2 == 3).
-     *
-     * Without this, io3.q() launches the third-party portrait Home activity at T=0ms (before the 420ms
-     * rm7/m67 floating-window shrink+fade animation even begins), causing DisplayRotation to snap
-     * ROTATION_90 -> ROTATION_0 mid-animation and causing FlexibleTaskController.recentAnimationFinished()
-     * to see isPortScreen()==true instead of taking the landscape floating-window handoff path.
+     * Hook 7b: Defer FallbackSwipeHandler.startHomeActivity when releasing a landscape swipe-up
+     * into floating window or split screen.
      */
-    private static void installLandscapeFloatingHomeDeferHook(ClassLoader loader) {
+    private static void installLandscapeFloatingHomeDeferHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
-            Class<?> fallback = XposedHelpers.findClass("io3", loader);
-            Class<?> swipeBase = XposedHelpers.findClass("com.oplus.quickstep.gesture.c", loader);
-            Class<?> absSwipe = swipeBase.getSuperclass(); // i3
-            Class<?> logicBase = absSwipe.getSuperclass(); // nna
-            Class<?> factoryClass = XposedHelpers.findClass("fo3", loader);
-            Class<?> targetClass = XposedHelpers.findClass("w99", loader);
-            Class<?> deviceClass = XposedHelpers.findClass("b09", loader);
-            Class<?> rotHelperClass = XposedHelpers.findClass("pi9", loader);
-            Class<?> gestureStateClass = XposedHelpers.findClass("h84", loader);
-            Class<?> zoomInfoClass = XposedHelpers.findClass("p6c", loader);
-            Class<?> k49Class = XposedHelpers.findClass("k49", loader);
-            Class<?> animListenerClass = XposedHelpers.findClass("n67", loader);
+            Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);
+            Class<?> swipeBase = XposedHelpers.findClass(symbols.swipeHandlerClass, loader);
+            Class<?> absSwipe = swipeBase.getSuperclass();
+            Class<?> logicBase = absSwipe.getSuperclass();
+            Class<?> factoryClass = XposedHelpers.findClass(symbols.homeFactoryClass, loader);
+            Class<?> targetClass = XposedHelpers.findClass(symbols.remoteTargetClass, loader);
+            Class<?> deviceClass = XposedHelpers.findClass(symbols.deviceStateClass, loader);
+            Class<?> rotHelperClass = XposedHelpers.findClass(symbols.rotHelperClass, loader);
+            Class<?> gestureStateClass = XposedHelpers.findClass(symbols.gestureStateClass, loader);
+            Class<?> zoomInfoClass = XposedHelpers.findClass(symbols.zoomInfoClass, loader);
+            Class<?> animListenerClass = XposedHelpers.findClass(symbols.animListenerClass, loader);
 
-            Field contextField = XposedHelpers.findField(logicBase, "r"); // Context
-            Field deviceField = XposedHelpers.findField(logicBase, "s"); // b09
-            Field gestureStateField = XposedHelpers.findField(logicBase, "t"); // h84
-            Field homeIntentField = XposedHelpers.findField(gestureStateClass, "c"); // Intent
-            Field recentsField = XposedHelpers.findField(absSwipe, "Y"); // u29
-            Field isLandscapeField = XposedHelpers.findField(swipeBase, "x1"); // boolean
-            Field triggerSelectedTypeField = XposedHelpers.findField(swipeBase, "q2"); // int
-            Field rotHelperField = XposedHelpers.findField(deviceClass, "c"); // pi9
-            Method getActiveRotation = XposedHelpers.findMethodExact(rotHelperClass, "c"); // int
-            Field displayRotationField = XposedHelpers.findField(rotHelperClass, "r"); // int
-            Field isInSelectedField = findStaticBooleanField(k49Class, "k");
-            Field animListenerHandlerField = XposedHelpers.findField(animListenerClass, "c"); // c
+            Field contextField = XposedHelpers.findField(logicBase, symbols.logicContextField); // Context
+            Field deviceField = XposedHelpers.findField(logicBase, symbols.logicDeviceField);
+            Field gestureStateField = XposedHelpers.findField(logicBase, symbols.logicGestureStateField);
+            Field homeIntentField = XposedHelpers.findField(gestureStateClass, symbols.gestureStateHomeIntentField); // Intent
+            Field recentsField = XposedHelpers.findField(absSwipe, symbols.fallbackRecentsFieldOnSwipe);
+            Field isLandscapeField = LauncherSymbols.isNonEmpty(symbols.swipeIsLandscapeField)
+                    ? XposedHelpers.findField(swipeBase, symbols.swipeIsLandscapeField) : null;
+            Field triggerSelectedTypeField = XposedHelpers.findField(swipeBase, symbols.triggerSelectedTypeField); // int
+            Field rotHelperField = XposedHelpers.findField(deviceClass, symbols.deviceRotHelperField);
+            Method getActiveRotation = XposedHelpers.findMethodExact(rotHelperClass, symbols.rotHelperActiveRotMethod); // int
+            Field displayRotationField = XposedHelpers.findField(rotHelperClass, symbols.rotHelperDisplayRotField); // int
+            Field isInSelectedField = (LauncherSymbols.isNonEmpty(symbols.selectedFlagClass)
+                    && LauncherSymbols.isNonEmpty(symbols.selectedFlagField))
+                    ? findStaticBooleanField(XposedHelpers.findClass(symbols.selectedFlagClass, loader), symbols.selectedFlagField)
+                    : null;
+            Field animListenerHandlerField = XposedHelpers.findField(animListenerClass, symbols.animListenerHandlerField);
 
             if (contextField.getType() != Context.class
                     || homeIntentField.getType() != Intent.class
-                    || isLandscapeField.getType() != boolean.class
+                    || (isLandscapeField != null && isLandscapeField.getType() != boolean.class)
                     || triggerSelectedTypeField.getType() != int.class) {
                 throw new IllegalStateException("landscape deferred-home field type mismatch");
             }
 
-            Method startHomeMethod = XposedHelpers.findMethodExact(fallback, "L2", factoryClass, targetClass);
-            Method finishZoomMethod = XposedHelpers.findMethodExact(swipeBase, "g1", zoomInfoClass, Runnable.class);
-            Method finishToHomeMethod = XposedHelpers.findMethodExact(swipeBase, "v");
+            Method startHomeMethod = XposedHelpers.findMethodExact(fallback, symbols.fallbackStartHomeMethod, factoryClass, targetClass);
+            Method finishZoomMethod = XposedHelpers.findMethodExact(swipeBase, symbols.swipeFinishZoomMethod, zoomInfoClass, Runnable.class);
+            Method finishToHomeMethod = XposedHelpers.findMethodExact(swipeBase, symbols.finishToHomeMethod);
             Method onAnimCancelMethod = XposedHelpers.findMethodExact(animListenerClass, "onAnimationCancel", Animator.class);
 
             Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -1169,7 +1111,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             XposedBridge.hookMethod(startHomeMethod, new XC_MethodHook() {
                 private boolean isLandscapeSwipe(Object handler) {
                     try {
-                        if (isLandscapeField.getBoolean(handler)) return true;
+                        if (isLandscapeField != null && isLandscapeField.getBoolean(handler)) return true;
                         Object device = deviceField.get(handler);
                         Object rotHelper = device != null ? rotHelperField.get(device) : null;
                         if (rotHelper != null) {
@@ -1281,7 +1223,11 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 }
             });
 
-            HookSettings.log(TAG + API_TAG + "installed landscape floating-window deferred-Home hook (io3.L2 + c.g1 + c.v + n67.onAnimationCancel)");
+            HookSettings.log(TAG + API_TAG + "installed landscape floating-window deferred-Home hook ("
+                    + symbols.fallbackSwipeClass + "." + symbols.fallbackStartHomeMethod + " + "
+                    + "c." + symbols.swipeFinishZoomMethod + " + "
+                    + "c." + symbols.finishToHomeMethod + " + "
+                    + symbols.animListenerClass + ".onAnimationCancel)");
         } catch (Throwable error) {
             HookSettings.log(TAG + "unsupported landscape deferred-Home API; skipping deferred-Home hook");
             HookSettings.log(error);

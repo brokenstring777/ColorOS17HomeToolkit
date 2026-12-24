@@ -21,18 +21,18 @@ final class RecentsLayoutPresetHook {
 
     private RecentsLayoutPresetHook() {}
 
-    static void install(Context app, ClassLoader loader) {
+    static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
             Class<?> fallback = XposedHelpers.findClass(
                     "com.android.quickstep.fallback.FallbackRecentsView", loader);
             Class<?> baseState = XposedHelpers.findClass(
                     "com.android.launcher3.statemanager.BaseState", loader);
-            Class<?> recentsState = XposedHelpers.findClass("w39", loader);
-            Class<?> stateController = XposedHelpers.findClass("ap3", loader);
+            Class<?> recentsState = XposedHelpers.findClass(symbols.recentsStateClass, loader);
+            Class<?> stateController = XposedHelpers.findClass(symbols.recentsStateControllerClass, loader);
             Class<?> oplusPaged = XposedHelpers.findClass("com.oplus.quickstep.views.a", loader);
-            Class<?> managerClass = XposedHelpers.findClass("ix5", loader);
-            Class<?> mergeClass = XposedHelpers.findClass("lx5", loader);
+            Class<?> managerClass = XposedHelpers.findClass(symbols.layoutManagerClass, loader);
+            Class<?> mergeClass = XposedHelpers.findClass(symbols.layoutMergeClass, loader);
             Class<?> presetEnum = XposedHelpers.findClass(
                     "com.oplus.quickstep.v2.layouteffect.LayoutEffectEngineManager$ActivePreset", loader);
             Class<?> runtimeEnum = XposedHelpers.findClass(
@@ -41,22 +41,27 @@ final class RecentsLayoutPresetHook {
                     "com.oplus.quickstep.common.settingsvalue.a", loader);
 
             Method onTransitionComplete = fallback.getDeclaredMethod("onStateTransitionComplete", baseState);
-            Method onGestureEnd = fallback.getSuperclass().getDeclaredMethod("B2");
+            Class<?> gestureEndOwner = symbols.recentsGestureEndOnSuper ? fallback.getSuperclass() : fallback;
+            Method onGestureEnd = gestureEndOwner.getDeclaredMethod(symbols.recentsGestureEndMethod);
             Method controllerSetState = stateController.getDeclaredMethod("setState", Object.class);
-            Field controllerView = stateController.getDeclaredField("r");
+            Field controllerView = stateController.getDeclaredField(symbols.layoutStateControllerViewField);
             Method getManager = oplusPaged.getDeclaredMethod("getLayoutEffectEngineManager");
-            Method setActivePreset = managerClass.getDeclaredMethod("n", presetEnum);
-            Field activePresetField = managerClass.getDeclaredField("e");
-            Field appliedPresetField = managerClass.getDeclaredField("f");
-            Field runtimeStateField = managerClass.getDeclaredField("i");
-            Field activeMergeField = managerClass.getDeclaredField("q");
-            Field mergeTargetField = mergeClass.getDeclaredField("c");
-            Method stackedSettingMethod = stackSettings.getDeclaredMethod("d");
+            Method setActivePreset = managerClass.getDeclaredMethod(symbols.layoutSetActivePresetMethod, presetEnum);
+            Field activePresetField = managerClass.getDeclaredField(symbols.layoutActivePresetField);
+            Field appliedPresetField = managerClass.getDeclaredField(symbols.layoutAppliedPresetField);
+            Field runtimeStateField = managerClass.getDeclaredField(symbols.layoutRuntimeStateField);
+            Field activeMergeField = managerClass.getDeclaredField(symbols.layoutActiveMergeField);
+            Field mergeTargetField = mergeClass.getDeclaredField(symbols.layoutMergeTargetField);
+            Method v2EnabledMethod = symbols.hasLayoutV2Flag()
+                    ? XposedHelpers.findClass(symbols.layoutV2FlagClass, loader)
+                            .getDeclaredMethod(symbols.layoutV2FlagMethod)
+                    : null;
+            Method stackedSettingMethod = stackSettings.getDeclaredMethod(symbols.layoutStackedSettingMethod);
 
-            Field stateDefaultField = recentsState.getDeclaredField("j");
-            Field stateHomeField = recentsState.getDeclaredField("m");
-            Field stackPresetField = presetEnum.getDeclaredField("q");
-            Field idleRuntimeField = runtimeEnum.getDeclaredField("c");
+            Field stateDefaultField = recentsState.getDeclaredField(symbols.recentsStateDefaultField);
+            Field stateHomeField = recentsState.getDeclaredField(symbols.recentsStateHomeField);
+            Field stackPresetField = presetEnum.getDeclaredField(symbols.layoutStackPresetField);
+            Field idleRuntimeField = runtimeEnum.getDeclaredField(symbols.layoutIdleRuntimeField);
 
             if (onTransitionComplete.getReturnType() != void.class
                     || onGestureEnd.getReturnType() != void.class
@@ -69,6 +74,8 @@ final class RecentsLayoutPresetHook {
                     || runtimeStateField.getType() != runtimeEnum
                     || activeMergeField.getType() != mergeClass
                     || mergeTargetField.getType() != presetEnum
+                    || (v2EnabledMethod != null && (v2EnabledMethod.getReturnType() != boolean.class
+                            || !Modifier.isStatic(v2EnabledMethod.getModifiers())))
                     || stackedSettingMethod.getReturnType() != boolean.class
                     || !Modifier.isStatic(stackedSettingMethod.getModifiers())) {
                 return;
@@ -79,6 +86,7 @@ final class RecentsLayoutPresetHook {
                     stateDefaultField, stateHomeField, stackPresetField, idleRuntimeField}) {
                 f.setAccessible(true);
             }
+            if (v2EnabledMethod != null) v2EnabledMethod.setAccessible(true);
             for (Method m : new Method[]{getManager, setActivePreset, stackedSettingMethod}) {
                 m.setAccessible(true);
             }
@@ -97,9 +105,9 @@ final class RecentsLayoutPresetHook {
                 try {
                     String style = Settings.Secure.getString(app.getContentResolver(), RecentsStyle.KEY);
                     String homePkg = NiagaraCompatGate.readDefaultHomePackage(app);
-                    // 17.6.4 no longer exposes the old V2 feature-flag method; the stacked setting
-                    // itself (stackSettings.d()) is the authoritative V2 layout switch here.
-                    boolean v2 = true;
+                    // 17.6.4 no longer exposes the old V2 feature-flag method; when omitted, the
+                    // stacked setting itself (stackSettings.d()) is the authoritative V2 layout switch.
+                    boolean v2 = v2EnabledMethod == null || Boolean.TRUE.equals(v2EnabledMethod.invoke(null));
                     boolean stacked = Boolean.TRUE.equals(stackedSettingMethod.invoke(null));
                     Object manager = getManager.invoke(recentsView);
                     if (manager == null) return;

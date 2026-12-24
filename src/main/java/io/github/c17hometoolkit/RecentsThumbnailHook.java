@@ -28,24 +28,28 @@ final class RecentsThumbnailHook {
 
     private RecentsThumbnailHook() {}
 
-    static void install(Context app, ClassLoader loader) {
+    static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
             Class<?> thumb = XposedHelpers.findClass("com.android.quickstep.views.OplusTaskThumbnailViewImpl", loader);
             Class<?> fallback = XposedHelpers.findClass("com.android.quickstep.RecentsActivity", loader);
             Class<?> base = thumb.getSuperclass();
-            Field owner = field(base, "c"), task = field(base, "A"), helper = field(base, "y"),
-                    skipFloatDraw = field(base, "M");
-            Class<?> helperType = helper.getType(), dataType = field(base, "B").getType();
+            Field owner = field(base, symbols.thumbOwnerField),
+                    task = field(base, symbols.thumbTaskField),
+                    helper = field(base, symbols.thumbHelperField),
+                    skipFloatDraw = field(base, symbols.thumbSkipFloatDrawField);
+            Class<?> helperType = helper.getType(), dataType = field(base, symbols.thumbDataField).getType();
             Method packageName = task.getType().getMethod("getPackageName");
-            Field insets = field(dataType, "d"), matrix = field(helperType, "b");
+            Field insets = field(dataType, symbols.thumbDataInsetsField),
+                    matrix = field(helperType, symbols.thumbHelperMatrixField);
             Class<?> profile = XposedHelpers.findClass("com.android.launcher3.DeviceProfile", loader);
-            Method position = helperType.getDeclaredMethod("b", Rect.class, dataType,
+            Method position = helperType.getDeclaredMethod(symbols.thumbPositionMethod, Rect.class, dataType,
                     int.class, int.class, profile, int.class, boolean.class);
-            Field helperExt = field(helperType, "c");
+            Field helperExt = field(helperType, symbols.thumbHelperExtField);
             Method irregular = helperExt.getType().getMethod("getIrregularPreviewHelper");
-            Field top = field(irregular.getReturnType(), "a"), side = field(irregular.getReturnType(), "b"),
-                    scale = field(irregular.getReturnType(), "c");
+            Field top = field(irregular.getReturnType(), symbols.thumbClipTopField),
+                    side = field(irregular.getReturnType(), symbols.thumbClipSideField),
+                    scale = field(irregular.getReturnType(), symbols.thumbClipScaleField);
             Map<Object, Boolean> savedSkipFloatDraw = Collections.synchronizedMap(new WeakHashMap<>());
             ThreadLocal<ActiveCall> active = new ThreadLocal<>();
             AtomicBoolean failed = new AtomicBoolean(), logged = new AtomicBoolean();
@@ -90,7 +94,7 @@ final class RecentsThumbnailHook {
                 }
 
             });
-            XposedBridge.hookMethod(thumb.getDeclaredMethod("i"), new XC_MethodHook() {
+            XposedBridge.hookMethod(thumb.getDeclaredMethod(symbols.thumbRefreshMethod), new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     p.setObjectExtra("previousCall", active.get());
                     active.remove();

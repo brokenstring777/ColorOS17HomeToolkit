@@ -16,25 +16,28 @@ import de.robv.android.xposed.XposedHelpers;
 final class RecentsHomeCardHook {
     private RecentsHomeCardHook() {}
 
-    static void install(Context app, ClassLoader loader) {
+    static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
         if (!NiagaraCompatGate.matchesTargetRuntime()) return;
         try {
             Class<?> fallback = XposedHelpers.findClass("com.android.quickstep.fallback.FallbackRecentsView", loader);
-            Class<?> groups = XposedHelpers.findClass("id4", loader);
+            Class<?> groups = XposedHelpers.findClass(symbols.taskGroupClass, loader);
             Class<?> endTargetClass = XposedHelpers.findClass(
                     "com.android.quickstep.GestureState$GestureEndTarget", loader);
-            Class<?> remoteTargetClass = XposedHelpers.findClass("m2b", loader);
-            Field first = groups.getDeclaredField("a");
-            Field second = groups.getDeclaredField("b");
+            Class<?> remoteTargetClass = XposedHelpers.findClass(symbols.recentsRemoteTargetClass, loader);
+            Field first = groups.getDeclaredField(symbols.taskGroupFirstField);
+            Field second = groups.getDeclaredField(symbols.taskGroupSecondField);
             Class<?> taskClass = first.getType();
             Field key = taskClass.getDeclaredField("key");
             Field intent = key.getType().getDeclaredField("baseIntent");
-            Field homeTaskField = fallback.getDeclaredField("C6");
-            Field endTargetRecentsField = endTargetClass.getDeclaredField("q");
-            Method bind = fallback.getDeclaredMethod("N1", ArrayList.class);
-            Method shouldAddStub = fallback.getDeclaredMethod("X2", Array.newInstance(taskClass, 0).getClass());
+            Field homeTaskField = fallback.getDeclaredField(symbols.fallbackHomeTaskField);
+            Field endTargetRecentsField = endTargetClass.getDeclaredField(symbols.gestureEndRecentsField);
+            Class<?> bindOwner = symbols.fallbackBindGroupsOnSuper ? fallback.getSuperclass() : fallback;
+            Method bind = bindOwner.getDeclaredMethod(symbols.fallbackBindGroupsMethod, ArrayList.class);
+            Method shouldAddStub = fallback.getDeclaredMethod(
+                    symbols.fallbackShouldAddStubMethod, Array.newInstance(taskClass, 0).getClass());
             Method prepareGestureEnd = fallback.getDeclaredMethod(
-                    "F2", AnimatorSet.class, endTargetClass, Array.newInstance(remoteTargetClass, 0).getClass());
+                    symbols.fallbackPrepareGestureEndMethod, AnimatorSet.class, endTargetClass,
+                    Array.newInstance(remoteTargetClass, 0).getClass());
             Method getHomeTaskView = fallback.getDeclaredMethod("getHomeTaskView");
             Method setCurrentTask = fallback.getDeclaredMethod("setCurrentTask", int.class);
             if (second.getType() != taskClass || intent.getType() != Intent.class

@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.c17hometoolkit"
-    android:versionCode="21"
-    android:versionName="1.8.2-c17.6.4">
+    android:versionCode="22"
+    android:versionName="1.8.3-c17.6.4">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
 
