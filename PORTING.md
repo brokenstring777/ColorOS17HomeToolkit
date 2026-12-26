@@ -97,3 +97,12 @@ cd ..
 - 横屏小窗/分屏延迟拉起 Home：`lp3.M2(ip3, vc9)` + `gesture.c.g1(hac, Runnable)` + `gesture.c.v()` + `s97.onAnimationCancel` + `gesture.c.z1`（`isLandscape`）+ `i79.j`（`isInSelected`）+ `j94.c`（`homeIntent`）
 
 > 仍建议实机手动回归一次「横屏全屏上滑停到浮窗/分屏松手」，确认日志出现 `deferred Home launch` / `launched deferred Home` 与画面过渡平滑。
+
+## 模块运行时防线（P2）
+
+1. **自足符号表与严格版本路由**：`build1755()` 与 `build1764()` 各自完整列出全部 152 个 String 与 2 个 boolean 字段（无隐式父表继承）。`LauncherSymbols.forVersion()` 仅对精确已知 versionCode 返回表，未知版本返回 `null`；模块入口显式使用 `priorCandidateFor()` 选择最近邻先验表（17.6.4），并在健康状态中标注「先验表(未验证)」。`--emit-java` 同样按字段声明顺序输出自足表。
+2. **SymbolShape 形状预检**：分组 Hook 安装前，`SymbolShapePolicy` 用纯反射（`Class.forName(..., initialize=false)`，不触发 `<clinit>`）对表中非空符号逐一校验 owner/父类/参数类型/返回类型/静态标志与符号键引用约束。结果写入 `HealthTracker`（`symbolShapeSummary` 等）并展示在设置页。
+3. **有限补缺（RuntimeSymbolResolver）**：仅当非空键形状预检失败时触发：
+   - **L1 缓存**：读取 `<launcher files>/c17_sym_cache/symbols_<versionCode>.cache`，校验魔数、`schema=1`、versionCode 与 APK SHA-256；每个缓存值在采纳前都重新过 `SymbolShape` 检查（防脏缓存/投毒）。写入使用 `.tmp` + fsync + rename 原子替换并保留 `.bak`，最多保留 4 个缓存文件。
+   - **纯反射探测（SymbolProbePolicy）**：在规则 owner 及父类链（不含 `java.lang.Object`）上收集匹配成员名并集，**仅当搜索在预算（600 类 / 1500ms）内完整结束且候选唯一时才采纳**。多候选记 `AMBIGUOUS(n)`、零候选记 `NOT_FOUND`、超预算记 `BUDGET_EXCEEDED`，绝不取第一个猜测；纯 CLASS 规则（仅靠 `isInterface` 布尔条件）不由运行时盲猜。
+   - **兜底**：补缺后仍未通过的键保持原值，交由各 Hook 组自校验失败回滚/降级，`HealthTracker` 记录 `symbolSourceCounts`（BUILTIN/CACHE/PROBE/FAILED/NULL）和精确失败键及原因。

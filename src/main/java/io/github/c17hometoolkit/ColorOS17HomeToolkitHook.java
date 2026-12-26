@@ -58,6 +58,8 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     private static volatile String activeVersionName = "unknown";
     private static volatile boolean launcherAllSettled = false;
     private static final AtomicBoolean VERSION_LOGGED = new AtomicBoolean();
+    private static RuntimeSymbolResolver.Resolution processSymbolResolution;
+
     private static final Object LAUNCHER_INSTALL_LOCK = new Object();
     private static final java.util.concurrent.atomic.AtomicInteger LAUNCHER_RETRY_PASSES =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -170,12 +172,10 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 scheduleLauncherInstallRetry(app, loader);
                 return;
             }
-            LauncherSymbols exactSymbols = LauncherSymbols.forVersion(activeVersionCode);
-            final LauncherSymbols symbols = exactSymbols != null ? exactSymbols
-                    : LauncherSymbols.priorCandidateFor(activeVersionCode);
+            RuntimeSymbolResolver.Resolution resolved = resolveSymbolsOnce(app, loader);
+            final LauncherSymbols symbols = resolved.symbols;
             HealthTracker.configureLauncher(app, activeVersionCode, activeVersionName, symbols);
-            runSymbolShapePrecheck(symbols, loader);
-            if (exactSymbols == null) {
+            if (LauncherSymbols.forVersion(activeVersionCode) == null) {
                 HookSettings.log(TAG + "no exact symbol table for versionCode=" + activeVersionCode
                         + "; using prior-candidate table " + symbols.versionLabel
                         + " (unverified; per-group checks apply)");
@@ -224,6 +224,24 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 scheduleLauncherInstallRetry(app, loader);
             }
         }
+    }
+
+    private static RuntimeSymbolResolver.Resolution resolveSymbolsOnce(Application app, ClassLoader loader) {
+        RuntimeSymbolResolver.Resolution cached = processSymbolResolution;
+        if (cached != null) return cached;
+        LauncherSymbols exactSymbols = LauncherSymbols.forVersion(activeVersionCode);
+        LauncherSymbols initialSymbols = exactSymbols != null ? exactSymbols
+                : LauncherSymbols.priorCandidateFor(activeVersionCode);
+        RuntimeSymbolResolver.Resolution resolved = RuntimeSymbolResolver.resolve(
+                initialSymbols, app, activeVersionCode, loader);
+        processSymbolResolution = resolved;
+        HealthTracker.recordSymbolShape(resolved.shapeSummary, resolved.failedCount,
+                resolved.shapeMs, resolved.shapeFailedKeys);
+        HealthTracker.recordSymbolResolution(resolved.sourceSummary, resolved.sourceCounts);
+        HookSettings.log(TAG + "symbol resolve: " + resolved.sourceSummary
+                + " | " + resolved.sourceCounts
+                + (resolved.failedCount > 0 ? " failed=" + resolved.shapeFailedKeys : ""));
+        return resolved;
     }
 
     private static void scheduleLauncherInstallRetry(final Application app, final ClassLoader loader) {
@@ -440,21 +458,6 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
      * With DEFER_HOME_SURFACE the extra show is limited to the settled state (alpha/scale == 1) and
      * re-issued once when the gesture finishes, so the surface is never left hidden.
      */
-    private static void runSymbolShapePrecheck(LauncherSymbols symbols, ClassLoader loader) {
-        long start = android.os.SystemClock.elapsedRealtime();
-        try {
-            SymbolShapePolicy.CheckResult res = SymbolShapePolicy.checkTable(symbols, loader);
-            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
-            HealthTracker.recordSymbolShape(res.shortSummary(), res.failed, elapsed, res.failedPreview(12));
-            HookSettings.log(TAG + "symbol shape precheck: " + res.shortSummary()
-                    + " in " + elapsed + "ms" + (res.failed > 0 ? " failed=" + res.failedPreview(12) : ""));
-        } catch (Throwable t) {
-            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
-            HealthTracker.recordSymbolShape("precheck exception: " + t.getClass().getSimpleName(), -1, elapsed, "");
-            HookSettings.log(TAG + "symbol shape precheck exception: " + t);
-        }
-    }
-
     private static void installSurfaceHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
             Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);

@@ -466,8 +466,15 @@ public final class SettingsActivity extends Activity {
                         countInstalledGroups(launcherRecord), countHookGroups(launcherRecord));
                 String shapeSummary = env.optString("symbolShapeSummary", "");
                 if (shapeSummary != null && !shapeSummary.isEmpty()) {
-                    baseText += "\n形状自检：" + shapeSummary
-                            + "（" + env.optLong("symbolShapeMs", 0L) + "ms）";
+                    baseText += "\n形状自检：" + shapeSummary;
+                }
+                String resolveSummary = env.optString("symbolResolveSummary", "");
+                if (resolveSummary != null && !resolveSummary.isEmpty()) {
+                    baseText += "\n符号来源：" + resolveSummary;
+                }
+                String failedKeys = env.optString("symbolShapeFailedKeys", "");
+                if (failedKeys != null && !failedKeys.isEmpty()) {
+                    baseText += "\n未通过键：" + failedKeys;
                 }
                 healthSymbolLine.setText(baseText);
             } else {

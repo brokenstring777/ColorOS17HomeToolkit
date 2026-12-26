@@ -58,6 +58,8 @@ final class HealthTracker {
     private static volatile int symbolShapeFailed = 0;
     private static volatile long symbolShapeMs = -1L;
     private static volatile String symbolShapeFailedKeys = "";
+    private static volatile String symbolResolveSummary = "";
+    private static volatile String symbolSourceCounts = "";
     private static volatile long lastReportFailureLogMs = 0L;
 
     private static final class IBinderHolder {
@@ -139,6 +141,11 @@ final class HealthTracker {
         symbolShapeFailed = failedCount;
         symbolShapeMs = elapsedMs;
         symbolShapeFailedKeys = failedKeys != null ? failedKeys : "";
+    }
+
+    static void recordSymbolResolution(String sourceSummary, String sourceCounts) {
+        symbolResolveSummary = sourceSummary != null ? sourceSummary : "";
+        symbolSourceCounts = sourceCounts != null ? sourceCounts : "";
     }
 
     static void configureLauncher(Context app, long versionCode, String versionName, LauncherSymbols symbols) {
@@ -261,6 +268,8 @@ final class HealthTracker {
             env.put("symbolShapeFailed", symbolShapeFailed);
             env.put("symbolShapeMs", symbolShapeMs);
             env.put("symbolShapeFailedKeys", symbolShapeFailedKeys);
+            env.put("symbolResolveSummary", symbolResolveSummary);
+            env.put("symbolSourceCounts", symbolSourceCounts);
             root.put("env", env);
 
             List<GroupRecord> sorted = new ArrayList<>(GROUPS.values());

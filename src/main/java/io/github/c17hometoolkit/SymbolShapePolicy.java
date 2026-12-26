@@ -474,7 +474,7 @@ public final class SymbolShapePolicy {
         }
     }
 
-    private static List<Class<?>> resolveOwners(String ownerExpr, Map<String, String> values, ClassLoader loader) {
+    public static List<Class<?>> resolveOwners(String ownerExpr, Map<String, String> values, ClassLoader loader) {
         List<Class<?>> out = new ArrayList<>();
         if (ownerExpr == null) return out;
         String rest = ownerExpr;
@@ -499,7 +499,7 @@ public final class SymbolShapePolicy {
     private static List<Field> findFields(Class<?> owner, String name, boolean hier) {
         List<Field> out = new ArrayList<>();
         Class<?> cur = owner;
-        while (cur != null) {
+        while (cur != null && cur != Object.class) {
             try {
                 for (Field f : cur.getDeclaredFields()) {
                     if (f.getName().equals(name)) out.add(f);
@@ -515,7 +515,7 @@ public final class SymbolShapePolicy {
     private static List<Method> findMethods(Class<?> owner, String name, boolean hier) {
         List<Method> out = new ArrayList<>();
         Class<?> cur = owner;
-        while (cur != null) {
+        while (cur != null && cur != Object.class) {
             try {
                 for (Method m : cur.getDeclaredMethods()) {
                     if (m.getName().equals(name)) out.add(m);
