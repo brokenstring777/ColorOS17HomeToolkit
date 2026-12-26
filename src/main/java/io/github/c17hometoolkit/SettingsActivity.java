@@ -460,10 +460,16 @@ public final class SettingsActivity extends Activity {
             if (env != null) {
                 String versionName = env.optString("launcherVersionName", "?");
                 long versionCode = env.optLong("launcherVersionCode", 0L);
-                healthSymbolLine.setText(getString(R.string.health_symbol_format,
+                String baseText = getString(R.string.health_symbol_format,
                         versionName, versionCode, env.optString("symbolLabel", "unknown"),
                         env.optInt("symbolNonEmpty", 0), env.optInt("symbolTotal", 0),
-                        countInstalledGroups(launcherRecord), countHookGroups(launcherRecord)));
+                        countInstalledGroups(launcherRecord), countHookGroups(launcherRecord));
+                String shapeSummary = env.optString("symbolShapeSummary", "");
+                if (shapeSummary != null && !shapeSummary.isEmpty()) {
+                    baseText += "\n形状自检：" + shapeSummary
+                            + "（" + env.optLong("symbolShapeMs", 0L) + "ms）";
+                }
+                healthSymbolLine.setText(baseText);
             } else {
                 healthSymbolLine.setText("");
             }

@@ -174,6 +174,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             final LauncherSymbols symbols = exactSymbols != null ? exactSymbols
                     : LauncherSymbols.priorCandidateFor(activeVersionCode);
             HealthTracker.configureLauncher(app, activeVersionCode, activeVersionName, symbols);
+            runSymbolShapePrecheck(symbols, loader);
             if (exactSymbols == null) {
                 HookSettings.log(TAG + "no exact symbol table for versionCode=" + activeVersionCode
                         + "; using prior-candidate table " + symbols.versionLabel
@@ -439,6 +440,21 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
      * With DEFER_HOME_SURFACE the extra show is limited to the settled state (alpha/scale == 1) and
      * re-issued once when the gesture finishes, so the surface is never left hidden.
      */
+    private static void runSymbolShapePrecheck(LauncherSymbols symbols, ClassLoader loader) {
+        long start = android.os.SystemClock.elapsedRealtime();
+        try {
+            SymbolShapePolicy.CheckResult res = SymbolShapePolicy.checkTable(symbols, loader);
+            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+            HealthTracker.recordSymbolShape(res.shortSummary(), res.failed, elapsed, res.failedPreview(12));
+            HookSettings.log(TAG + "symbol shape precheck: " + res.shortSummary()
+                    + " in " + elapsed + "ms" + (res.failed > 0 ? " failed=" + res.failedPreview(12) : ""));
+        } catch (Throwable t) {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+            HealthTracker.recordSymbolShape("precheck exception: " + t.getClass().getSimpleName(), -1, elapsed, "");
+            HookSettings.log(TAG + "symbol shape precheck exception: " + t);
+        }
+    }
+
     private static void installSurfaceHook(ClassLoader loader, LauncherSymbols symbols) {
         try {
             Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);

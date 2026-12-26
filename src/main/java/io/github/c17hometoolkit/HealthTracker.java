@@ -54,6 +54,10 @@ final class HealthTracker {
     private static volatile boolean symbolComplete = false;
     private static volatile int symbolNonEmpty = 0;
     private static volatile int symbolTotal = 0;
+    private static volatile String symbolShapeSummary = "";
+    private static volatile int symbolShapeFailed = 0;
+    private static volatile long symbolShapeMs = -1L;
+    private static volatile String symbolShapeFailedKeys = "";
     private static volatile long lastReportFailureLogMs = 0L;
 
     private static final class IBinderHolder {
@@ -128,6 +132,13 @@ final class HealthTracker {
         aliveExtras.putBinder("alive", ALIVE_HOLDER.binder);
         intent.putExtras(aliveExtras);
         appCtx.sendBroadcast(intent);
+    }
+
+    static void recordSymbolShape(String summary, int failedCount, long elapsedMs, String failedKeys) {
+        symbolShapeSummary = summary != null ? summary : "";
+        symbolShapeFailed = failedCount;
+        symbolShapeMs = elapsedMs;
+        symbolShapeFailedKeys = failedKeys != null ? failedKeys : "";
     }
 
     static void configureLauncher(Context app, long versionCode, String versionName, LauncherSymbols symbols) {
@@ -246,6 +257,10 @@ final class HealthTracker {
             env.put("symbolComplete", symbolComplete);
             env.put("symbolNonEmpty", symbolNonEmpty);
             env.put("symbolTotal", symbolTotal);
+            env.put("symbolShapeSummary", symbolShapeSummary);
+            env.put("symbolShapeFailed", symbolShapeFailed);
+            env.put("symbolShapeMs", symbolShapeMs);
+            env.put("symbolShapeFailedKeys", symbolShapeFailedKeys);
             root.put("env", env);
 
             List<GroupRecord> sorted = new ArrayList<>(GROUPS.values());
