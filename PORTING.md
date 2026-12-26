@@ -30,15 +30,15 @@
 依赖：Python 3 + `androguard`（无需把 DexKit / Kotlin / `.so` 打进模块 APK）。
 
 ```powershell
-# 校验已有版本表（17.6.4 实测：OK=141, OPTIONAL_NULL=1, ISSUES=0, mismatches=0；另有 10 个未探测字段在表中均为 null）
+# 校验已有版本表（17.6.4 实测：OK=141, OPTIONAL_NULL=1, ISSUES=0, mismatches=0；另有 10 个未探测可选字段在表中显式为 null）
 python tools\find_launcher_symbols.py `
   --apk path\to\OplusLauncher.apk `
   --verify src\main\java\io\github\c17hometoolkit\LauncherSymbols.java `
   --version 17.6.4
 
 # 为新版本生成 LauncherSymbols builder 候选代码与 JSON 报告
-# 生成的 builder 对所有探测到的符号显式赋值（含 null），未探测的声明字段也显式写 null，
-# 不会从 baseBuilder 静默继承上一版混淆 token。--verify 会单独列出 unprobed_null 字段，
+# 生成的 builder 使用 new Builder(...) 完全自足：对全部 152 个声明 String 字段显式赋值（含 null），
+# 不使用 baseBuilder、不跨版本继承；不加 --verify 时也会默认读取仓库内的 LauncherSymbols.java 拿声明字段表。--verify 会单独列出 unprobed_null 字段，
 # 若某个未探测字段在 Java 表里被手工填了非 null 值（unverified_non_null），verify 会以退出码 1 失败提醒人工核实。
 python tools\find_launcher_symbols.py `
   --apk path\to\new_OplusLauncher.apk `
@@ -53,7 +53,7 @@ python tools\find_launcher_symbols.py `
 
 1. 增加 `static final long V17_X_Y = ...L;`。
 2. 粘贴生成的 `build17XY()` 方法，核对任何 `MISSING` / `AMBIGUOUS` 项以及可选功能开关（`hasTriggerFocus` / `hasFoldHelper` / `hasPanelReset` / `hasDeferredHomeLaunch` / `hasHomeFactoryOverride` / `hasLayoutV2Flag`）。
-3. 更新 `isKnownVersion()` 与 `forVersion()`（让未知未来版本默认回退到最新表）。
+3. 更新 `isKnownVersion()` 与 `forVersion()`（`forVersion` 严格精确匹配、未知返回 `null`；未知 OTA 由 `priorCandidateFor()` 显式取最新表作未验证先验，健康卡片会标「先验表(未验证)」）。
 4. 在 `tests/LauncherSymbolsTest.java` 增加新版本表的断言。
 
 ### 步骤 3：跑宿主单测 + 构建 APK

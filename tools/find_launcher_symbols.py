@@ -1350,20 +1350,26 @@ def resolve_all(idx: DexIndex) -> Report:
 def parse_java_table(java_path: str, version_label: str) -> Tuple[Dict[str, Optional[str]], Dict[str, bool], bool]:
     """Extracts expected key->value mappings from LauncherSymbols.java.
 
-    Returns (vals, bools, version_method_found). When generating a brand-new version
-    builder with --emit-java, build<ver> may not exist in the Java file yet: in that case
-    we fall back to baseBuilder alone and report version_method_found=False so --verify
-    does not treat missing table entries as mismatches against an unexisting table.
+    Returns (vals, bools, version_method_found). Builtin tables are self-contained
+    (every declared field explicitly assigned); if a legacy baseBuilder is present and
+    build<ver> is missing (pre-generation check), baseBuilder alone is returned with
+    version_method_found=False.
     """
     text = open(java_path, encoding="utf-8").read()
+    # baseBuilder is optional: builtin tables are self-contained (every field explicitly assigned),
+    # while old files with baseBuilder are still parsed for backward compatibility.
     base_m = re.search(r"private static Builder baseBuilder\([^)]*\)\s*\{(.*?)\n\s*return b;\s*\}", text, re.S)
     fn_name = "build" + version_label.replace(".", "")
     ver_m = re.search(rf"private static LauncherSymbols {fn_name}\(\)\s*\{{(.*?)\n\s*return new LauncherSymbols\(b\);\s*\}}", text, re.S)
-    if not base_m:
-        raise ValueError(f"Could not locate baseBuilder in {java_path}")
     vals: Dict[str, Optional[str]] = {}
     bools: Dict[str, bool] = {}
-    blocks = (base_m.group(1), ver_m.group(1)) if ver_m else (base_m.group(1),)
+    blocks = []
+    if base_m and ver_m:
+        blocks.append(base_m.group(1))
+    if ver_m:
+        blocks.append(ver_m.group(1))
+    elif base_m:
+        blocks.append(base_m.group(1))
     for block in blocks:
         for m in re.finditer(r'b\.(\w+)\s*=\s*"([^"]*)"\s*;', block):
             vals[m.group(1)] = m.group(2)
@@ -1388,20 +1394,23 @@ def emit_java_builder(report: Report, version_label: str, version_code: str,
                       declared_fields: Optional[List[str]] = None) -> str:
     """Emit a self-contained version builder.
 
-    Every probed symbol is written explicitly, including null, so it never silently
-    inherits a stale value from baseBuilder. Fields declared on LauncherSymbols but not
-    covered by the offline probes are also explicitly nulled (with a comment) so optional
-    capabilities never turn on via an inherited token from another launcher build.
+    Emits a self-contained Builder(...) method: every probed symbol and every declared
+    String field is written explicitly, including null, so a newly pasted build method
+    has zero hidden default values from another launcher version.
     """
     fn = "build" + version_label.replace(".", "")
     const_name = "V" + version_label.replace(".", "_")
     lines = [
         f"    static final long {const_name} = {version_code}L;",
         f"    private static LauncherSymbols {fn}() {{",
-        f'        Builder b = baseBuilder({const_name}, "{version_label}");',
+        f'        Builder b = new Builder({const_name}, "{version_label}");',
+        "        // Self-contained table: every symbol field assigned explicitly (no cross-version inheritance).",
     ]
     emitted = set()
-    for k in sorted(report.symbols):
+    # Prefer declared field order so emitted method mirrors LauncherSymbols declaration order.
+    order = [k for k in (declared_fields or []) if k in report.symbols] + sorted(
+        k for k in report.symbols if not declared_fields or k not in declared_fields)
+    for k in order:
         val = report.symbols[k]
         if val is None:
             lines.append(f"        b.{k} = null;")
@@ -1409,25 +1418,15 @@ def emit_java_builder(report: Report, version_label: str, version_code: str,
             lines.append(f'        b.{k} = "{val}";')
         emitted.add(k)
     if declared_fields:
-        for k in sorted(set(declared_fields) - emitted):
-            lines.append(f"        b.{k} = null; // unprobed by script; explicit null (no baseBuilder inheritance)")
-            emitted.add(k)
+        for k in declared_fields:
+            if k not in emitted:
+                lines.append(f"        b.{k} = null; // unprobed by script; explicit null (not inherited)")
+                emitted.add(k)
     for k in sorted(report.bools):
         lines.append(f"        b.{k} = {'true' if report.bools[k] else 'false'};")
     lines.append("        return new LauncherSymbols(b);")
     lines.append("    }")
     return "\n".join(lines)
-
-
-def parse_base_table(java_path: str) -> Dict[str, Optional[str]]:
-    text = open(java_path, encoding="utf-8").read()
-    base_m = re.search(r"private static Builder baseBuilder\([^)]*\)\s*\{(.*?)\n\s*return b;\s*\}", text, re.S)
-    if not base_m:
-        return {}
-    vals: Dict[str, Optional[str]] = {}
-    for m in re.finditer(r'b\.(\w+)\s*=\s*"([^"]*)"\s*;', base_m.group(1)):
-        vals[m.group(1)] = m.group(2)
-    return vals
 
 
 def main() -> int:
@@ -1457,8 +1456,12 @@ def main() -> int:
         for k, v in sorted(report.candidates.items()):
             print(f"  {k} -> {v}")
 
-    java_path_for_fields = args.verify if args.verify else None
+    default_java = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "src", "main", "java", "io", "github", "c17hometoolkit", "LauncherSymbols.java")
+    java_path_for_fields = args.verify if args.verify else (default_java if os.path.isfile(default_java) else None)
     declared_fields = parse_declared_symbol_fields(java_path_for_fields) if java_path_for_fields else []
+    if args.emit_java and not declared_fields:
+        print("WARNING: LauncherSymbols.java not found for field list; --emit-java only covers probed fields.")
 
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
@@ -1474,8 +1477,7 @@ def main() -> int:
         print(f"Wrote JSON report to {args.json}")
 
     if args.emit_java:
-        base_vals = parse_base_table(args.verify) if args.verify else {}
-        print("\n" + emit_java_builder(report, args.version, args.version_code, base_vals, declared_fields))
+        print("\n" + emit_java_builder(report, args.version, args.version_code, {}, declared_fields))
 
     if args.verify:
         expected_vals, expected_bools, table_found = parse_java_table(args.verify, args.version)

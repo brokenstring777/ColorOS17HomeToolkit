@@ -170,9 +170,17 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 scheduleLauncherInstallRetry(app, loader);
                 return;
             }
-            LauncherSymbols symbols = LauncherSymbols.forVersion(activeVersionCode);
+            LauncherSymbols exactSymbols = LauncherSymbols.forVersion(activeVersionCode);
+            final LauncherSymbols symbols = exactSymbols != null ? exactSymbols
+                    : LauncherSymbols.priorCandidateFor(activeVersionCode);
             HealthTracker.configureLauncher(app, activeVersionCode, activeVersionName, symbols);
-            HookSettings.log(TAG + "using launcher symbol table: " + symbols.versionLabel);
+            if (exactSymbols == null) {
+                HookSettings.log(TAG + "no exact symbol table for versionCode=" + activeVersionCode
+                        + "; using prior-candidate table " + symbols.versionLabel
+                        + " (unverified; per-group checks apply)");
+            } else {
+                HookSettings.log(TAG + "using exact launcher symbol table: " + symbols.versionLabel);
+            }
 
             HookInstall.runGroup("l_recents_stack", "上滑卡片栈能力判定", 1,
                     () -> RecentsStackHook.install(app, loader, symbols));
@@ -244,7 +252,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             if (VERSION_LOGGED.compareAndSet(false, true)) {
                 HookSettings.log(TAG + "loaded in " + pkg + " versionName=" + pi.versionName
                         + " versionCode=" + code
-                        + (known ? " (verified build)" : " (unverified build: falling back to newest table, hooks validate defensively)"));
+                        + (known ? " (verified build)" : " (unverified build: explicit prior-candidate table + per-group defensive checks)"));
             }
             return true;
         } catch (Throwable error) {

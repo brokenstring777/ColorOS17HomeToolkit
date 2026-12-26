@@ -135,8 +135,11 @@ final class HealthTracker {
         launcherVersionCode = versionCode;
         if (versionName != null) launcherVersionName = versionName;
         if (symbols != null) {
-            symbolLabel = symbols.versionLabel + (LauncherSymbols.isKnownVersion(symbols.versionCode) ? " (已验证)" : " (兜底未验证)");
-            symbolKnown = LauncherSymbols.isKnownVersion(symbols.versionCode);
+            // Provenance is exact only when the table's own versionCode equals the running launcher versionCode.
+            boolean exact = symbols.versionCode == versionCode;
+            symbolLabel = exact ? symbols.versionLabel + " (已验证)"
+                    : symbols.versionLabel + " 先验表(未验证)";
+            symbolKnown = exact;
             symbolComplete = symbols.isComplete();
             countSymbolStrings(symbols);
         }

@@ -10,8 +10,9 @@ import java.lang.reflect.Field;
  * {@code e2}, {@code er7}) with no package to filter on. DexKit solves it in C++ but pulls in
  * kotlin-stdlib and a native library, roughly tripling this module's APK. Instead we keep a
  * single declarative table here and generate candidate rows offline with
- * {@code tools/find_launcher_symbols.py}. Unknown builds fall back to the newest row and every
- * hook still validates its own field and method types before binding.
+ * {@code tools/find_launcher_symbols.py}. Each builtin row is fully self-contained (no shared mutable
+ * defaults); forVersion is exact-match only, and unknown builds explicitly use priorCandidateFor as an
+ * unverified prior plus per-key/group structural validation.
  */
 final class LauncherSymbols {
     /** Present in OplusLauncher 17.5.5 (versionCode 170050005). */
@@ -376,39 +377,73 @@ final class LauncherSymbols {
         this.thumbRefreshMethod = b.thumbRefreshMethod;
     }
 
-    private static Builder baseBuilder(long versionCode, String versionLabel) {
-        Builder b = new Builder(versionCode, versionLabel);
-        // Symbols shared unchanged across 17.5.5 and 17.6.4.
+    static final LauncherSymbols V17_5_5_SYMBOLS = build1755();
+    static final LauncherSymbols V17_6_4_SYMBOLS = build1764();
+
+    private static LauncherSymbols build1755() {
+        Builder b = new Builder(V17_5_5, "17.5.5");
+        // Self-contained table: every symbol field assigned explicitly (no cross-version inheritance).
         b.swipeHandlerClass = "com.oplus.quickstep.gesture.c";
         b.swipeBaseClass = "i3";
         b.swipeActivityInterfaceField = "B";
         b.swipeActivityField = "X";
+        b.recentsViewBaseClass = "io7";
+        b.fallbackSwipeClass = "io3";
+        b.homeObserverClass = "l28";
+        b.remoteTargetClass = "w99";
+        b.deviceStateClass = "b09";
+        b.rotHelperClass = "pi9";
+        b.recentsStateClass = "w09";
         b.recentsStateDefaultField = "j";
         b.recentsStateHomeField = "m";
         b.fallbackRecentsFieldOnSwipe = "Y";
         b.recentsGestureEndMethod = "B2";
         b.predicateClass = "g0";
+        b.predicateCaseField = "a";
+        b.predicateTargetField = "b";
+        b.triggerPanelField = "a2";
+        b.multiPanelFlagField = "X1";
+        b.triggerSelectedTypeField = "q2";
+        b.triggerListenerClass = null;
+        b.triggerListenerHandlerField = null;
+        b.triggerListenerTypeField = null;
+        b.triggerFocusRecentsBaseClass = null;
+        b.resetTriggerPanelMethod = null;
+        b.surfacePropertiesClass = "wka";
         b.surfaceShowMethod = "m";
+        b.homeTransformMethod = "K2";
         b.endRunningAnimMethod = "u";
         b.finishToHomeMethod = "v";
+        b.rectTransformHelperClass = "i69";
         b.rectTransformAnimTypeField = "e";
         b.rectTransformIsAppTargetMethod = "h";
         b.remoteTargetActivityTypeField = "s";
         b.homeObserverIsOtherDeskMethod = "b";
+        b.swipeToHomeEnumClass = null;
+        b.swipeToHomeEnumField = null;
+        b.stateCallbackClass = "wo6";
         b.stateCallbackRawField = "e";
         b.stateCallbackSetMethod = "i";
         b.swipeStateCallbackField = "b0";
         b.swipeRecentsControllerField = "V";
         b.swipeActivityInitField = "E";
+        b.swipeUiStatesField = "r1";
+        b.swipeInvalidatedField = "c1";
         b.swipeResetListenersMethod = "f0";
         b.swipeInitStatesMethod = "K";
         b.lifecycleOwnerField = "c";
+        b.taskAnimManagerClass = "gra";
+        b.amwClass = "f9";
         b.amwInstanceField = "c";
         b.amwGetRunningTaskMethod = "l";
         b.tisObserverField = "w";
         b.homeObserverSameField = "o";
         b.homeObserverIntentField = "g";
+        b.tisGetDeviceStateMethod = "g";
         b.deviceIsButtonNavMethod = "f";
+        b.tisGetTaskAnimMgrMethod = "l";
+        b.taskAnimRunningMethod = "s";
+        b.tisSimulateUpSlideMethod = "H";
         b.swipeAnimateMethod = "D0";
         b.fallbackTaskAppearedMethod = "y1";
         b.logicDeviceField = "s";
@@ -416,19 +451,57 @@ final class LauncherSymbols {
         b.deviceRotHelperField = "c";
         b.rotHelperActiveRotMethod = "c";
         b.rotHelperDisplayRotField = "r";
+        b.swipeIsLandscapeField = "x1";
+        b.fallbackPendingHomeFactoryField = "N3";
         b.swipeParallelAnimField = "o0";
+        b.selectedFlagClass = "k49";
+        b.selectedFlagField = "k";
+        b.homeFactoryClass = "fo3";
+        b.homeFactoryOwnerField = "C";
+        b.homeFactoryAlphaField = "t";
+        b.homeFactoryShiftField = "u";
+        b.homeFactoryUpdateMethod = "D";
+        b.animatedFloatClass = "gh";
+        b.animatedFloatUpdateMethod = "f";
+        b.recentsActivityInterfaceClass = "un3";
+        b.baseActivityInterfaceClass = "wg0";
+        b.orientedStateClass = "cn7";
         b.recentsInterfaceInstanceField = "m";
         b.virtualRotationField = "a";
+        b.foldHelperClass = "bo9";
+        b.foldHelperCheckMethod = "d";
+        b.recentsViewActivityOwnerClass = "u29";
+        b.recentsViewActivityField = "s1";
+        b.recentsViewResetMethod = "K2";
         b.panelAlreadyResetField = "C";
         b.panelResetMethod = "b";
+        b.logicContextField = "r";
+        b.logicGestureStateField = "t";
+        b.gestureStateClass = "h84";
+        b.gestureStateHomeIntentField = "c";
+        b.zoomInfoClass = "p6c";
+        b.animListenerClass = "n67";
+        b.animListenerHandlerField = "c";
+        b.fallbackStartHomeMethod = "L2";
+        b.swipeFinishZoomMethod = "g1";
         b.homeObserverRefreshMethod = "n";
         b.homeObserverCurrentMethod = "a";
+        b.stackConfigClass = "wq7";
         b.stackCapabilityMethod = "c";
+        b.taskGroupClass = "bc4";
+        b.recentsRemoteTargetClass = "wya";
         b.taskGroupFirstField = "a";
         b.taskGroupSecondField = "b";
         b.fallbackHomeTaskField = "C6";
         b.gestureEndRecentsField = "q";
         b.fallbackBindGroupsMethod = "N1";
+        b.fallbackShouldAddStubMethod = "W2";
+        b.fallbackPrepareGestureEndMethod = "E2";
+        b.recentsStateControllerClass = "zn3";
+        b.layoutManagerClass = "xu5";
+        b.layoutMergeClass = "av5";
+        b.layoutV2FlagClass = "xy";
+        b.layoutV2FlagMethod = "t0";
         b.layoutSetActivePresetMethod = "n";
         b.layoutActivePresetField = "e";
         b.layoutAppliedPresetField = "f";
@@ -439,10 +512,12 @@ final class LauncherSymbols {
         b.layoutStackPresetField = "q";
         b.layoutIdleRuntimeField = "c";
         b.layoutStackedSettingMethod = "d";
+        b.taskOrientedStateClass = "p09";
         b.taskBindMethod = "D";
         b.taskViewResetMethod = "A";
         b.stackLaunchAnimField = "l2";
         b.stackAdjacentAnimField = "m2";
+        b.stackPressedField = "k2";
         b.oplusTaskLaunchAnimField = "r1";
         b.oplusTaskAdjacentAnimField = "L1";
         b.taskSnapshotScaleField = "J";
@@ -460,101 +535,18 @@ final class LauncherSymbols {
         b.thumbClipSideField = "b";
         b.thumbClipScaleField = "c";
         b.thumbRefreshMethod = "i";
-        return b;
-    }
-
-    static final LauncherSymbols V17_5_5_SYMBOLS = build1755();
-    static final LauncherSymbols V17_6_4_SYMBOLS = build1764();
-
-    private static LauncherSymbols build1755() {
-        Builder b = baseBuilder(V17_5_5, "17.5.5");
-        b.recentsViewBaseClass = "io7";
-        b.fallbackSwipeClass = "io3";
-        b.homeObserverClass = "l28";
-        b.remoteTargetClass = "w99";
-        b.deviceStateClass = "b09";
-        b.rotHelperClass = "pi9";
-        b.recentsStateClass = "w09";
         b.recentsGestureEndOnSuper = false;
-
-        b.predicateCaseField = "a";
-        b.predicateTargetField = "b";
-        b.triggerPanelField = "a2";
-        b.multiPanelFlagField = "X1";
-        b.triggerSelectedTypeField = "q2";
-
-        b.surfacePropertiesClass = "wka";
-        b.homeTransformMethod = "K2";
-
-        b.rectTransformHelperClass = "i69";
-
-        b.stateCallbackClass = "wo6";
-        b.swipeUiStatesField = "r1";
-        b.swipeInvalidatedField = "c1";
-
-        b.taskAnimManagerClass = "gra";
-        b.amwClass = "f9";
-        b.tisGetDeviceStateMethod = "g";
-        b.tisGetTaskAnimMgrMethod = "l";
-        b.taskAnimRunningMethod = "s";
-        b.tisSimulateUpSlideMethod = "H";
-
-        b.swipeIsLandscapeField = "x1";
-        b.fallbackPendingHomeFactoryField = "N3";
-        b.selectedFlagClass = "k49";
-        b.selectedFlagField = "k";
-        b.homeFactoryClass = "fo3";
-        b.homeFactoryOwnerField = "C";
-        b.homeFactoryAlphaField = "t";
-        b.homeFactoryShiftField = "u";
-        b.homeFactoryUpdateMethod = "D";
-        b.animatedFloatClass = "gh";
-        b.animatedFloatUpdateMethod = "f";
-
-        b.recentsActivityInterfaceClass = "un3";
-        b.baseActivityInterfaceClass = "wg0";
-        b.orientedStateClass = "cn7";
-        b.foldHelperClass = "bo9";
-        b.foldHelperCheckMethod = "d";
-        b.recentsViewActivityOwnerClass = "u29";
-        b.recentsViewActivityField = "s1";
-        b.recentsViewResetMethod = "K2";
-        b.logicContextField = "r";
-        b.logicGestureStateField = "t";
-        b.gestureStateClass = "h84";
-        b.gestureStateHomeIntentField = "c";
-        b.zoomInfoClass = "p6c";
-        b.animListenerClass = "n67";
-        b.animListenerHandlerField = "c";
-        b.fallbackStartHomeMethod = "L2";
-        b.swipeFinishZoomMethod = "g1";
-
-        b.stackConfigClass = "wq7";
-
-        b.taskGroupClass = "bc4";
-        b.recentsRemoteTargetClass = "wya";
         b.fallbackBindGroupsOnSuper = true;
-        b.fallbackShouldAddStubMethod = "W2";
-        b.fallbackPrepareGestureEndMethod = "E2";
-
-        b.recentsStateControllerClass = "zn3";
-        b.layoutManagerClass = "xu5";
-        b.layoutMergeClass = "av5";
-        b.layoutV2FlagClass = "xy";
-        b.layoutV2FlagMethod = "t0";
-
-        b.taskOrientedStateClass = "p09";
-        b.stackPressedField = "k2";
         return new LauncherSymbols(b);
     }
 
-    /**
-     * OplusLauncher 17.6.4 (versionCode 170060004).
-     * Panel reset (er7.L2) and landscape deferred Home launch (lp3.M2 + c.g1 + s97) are mapped and
-     * enabled; the legacy fo3.D alpha/shift override stays disabled (homeFactoryUpdateMethod null).
-     */
     private static LauncherSymbols build1764() {
-        Builder b = baseBuilder(V17_6_4, "17.6.4");
+        Builder b = new Builder(V17_6_4, "17.6.4");
+        // Self-contained table: every symbol field assigned explicitly (no cross-version inheritance).
+        b.swipeHandlerClass = "com.oplus.quickstep.gesture.c";
+        b.swipeBaseClass = "i3";
+        b.swipeActivityInterfaceField = "B";
+        b.swipeActivityField = "X";
         b.recentsViewBaseClass = "er7";
         b.fallbackSwipeClass = "lp3";
         b.homeObserverClass = "h58";
@@ -562,8 +554,11 @@ final class LauncherSymbols {
         b.deviceStateClass = "w29";
         b.rotHelperClass = "hm9";
         b.recentsStateClass = "w39";
-        b.recentsGestureEndOnSuper = true;
-
+        b.recentsStateDefaultField = "j";
+        b.recentsStateHomeField = "m";
+        b.fallbackRecentsFieldOnSwipe = "Y";
+        b.recentsGestureEndMethod = "B2";
+        b.predicateClass = "g0";
         b.predicateCaseField = null;
         b.predicateTargetField = "a";
         b.triggerPanelField = "e2";
@@ -574,37 +569,72 @@ final class LauncherSymbols {
         b.triggerListenerTypeField = "q";
         b.triggerFocusRecentsBaseClass = "t59";
         b.resetTriggerPanelMethod = "i2";
-
         b.surfacePropertiesClass = "uoa";
+        b.surfaceShowMethod = "m";
         b.homeTransformMethod = "L2";
-
+        b.endRunningAnimMethod = "u";
+        b.finishToHomeMethod = "v";
         b.rectTransformHelperClass = "h99";
+        b.rectTransformAnimTypeField = "e";
+        b.rectTransformIsAppTargetMethod = "h";
+        b.remoteTargetActivityTypeField = "s";
+        b.homeObserverIsOtherDeskMethod = "b";
         b.swipeToHomeEnumClass = "com.oplus.animation.core.controller.AnimationType";
         b.swipeToHomeEnumField = "A";
-
         b.stateCallbackClass = "nr6";
+        b.stateCallbackRawField = "e";
+        b.stateCallbackSetMethod = "i";
+        b.swipeStateCallbackField = "b0";
+        b.swipeRecentsControllerField = "V";
+        b.swipeActivityInitField = "E";
         b.swipeUiStatesField = "t1";
         b.swipeInvalidatedField = "e1";
-
+        b.swipeResetListenersMethod = "f0";
+        b.swipeInitStatesMethod = "K";
+        b.lifecycleOwnerField = "c";
         b.taskAnimManagerClass = "dva";
         b.amwClass = "i9";
+        b.amwInstanceField = "c";
+        b.amwGetRunningTaskMethod = "l";
+        b.tisObserverField = "w";
+        b.homeObserverSameField = "o";
+        b.homeObserverIntentField = "g";
         b.tisGetDeviceStateMethod = "h";
+        b.deviceIsButtonNavMethod = "f";
         b.tisGetTaskAnimMgrMethod = "m";
         b.taskAnimRunningMethod = "r";
         b.tisSimulateUpSlideMethod = "I";
-
+        b.swipeAnimateMethod = "D0";
+        b.fallbackTaskAppearedMethod = "y1";
+        b.logicDeviceField = "s";
+        b.deviceIsGesturalMethod = "g";
+        b.deviceRotHelperField = "c";
+        b.rotHelperActiveRotMethod = "c";
+        b.rotHelperDisplayRotField = "r";
         b.swipeIsLandscapeField = "z1";
         b.fallbackPendingHomeFactoryField = "R3";
+        b.swipeParallelAnimField = "o0";
         b.selectedFlagClass = "i79";
         b.selectedFlagField = "j";
         b.homeFactoryClass = "ip3";
-
+        b.homeFactoryOwnerField = null;
+        b.homeFactoryAlphaField = null;
+        b.homeFactoryShiftField = null;
+        b.homeFactoryUpdateMethod = null;
+        b.animatedFloatClass = null;
+        b.animatedFloatUpdateMethod = null;
         b.recentsActivityInterfaceClass = "wo3";
         b.baseActivityInterfaceClass = "eh0";
         b.orientedStateClass = "bq7";
+        b.recentsInterfaceInstanceField = "m";
+        b.virtualRotationField = "a";
+        b.foldHelperClass = null;
+        b.foldHelperCheckMethod = null;
         b.recentsViewActivityOwnerClass = "t59";
         b.recentsViewActivityField = "s1";
         b.recentsViewResetMethod = "L2";
+        b.panelAlreadyResetField = "C";
+        b.panelResetMethod = "b";
         b.logicContextField = "r";
         b.logicGestureStateField = "t";
         b.gestureStateClass = "j94";
@@ -614,21 +644,59 @@ final class LauncherSymbols {
         b.animListenerHandlerField = "c";
         b.fallbackStartHomeMethod = "M2";
         b.swipeFinishZoomMethod = "g1";
-
+        b.homeObserverRefreshMethod = "n";
+        b.homeObserverCurrentMethod = "a";
         b.stackConfigClass = "ot7";
-
+        b.stackCapabilityMethod = "c";
         b.taskGroupClass = "id4";
         b.recentsRemoteTargetClass = "m2b";
-        b.fallbackBindGroupsOnSuper = false;
+        b.taskGroupFirstField = "a";
+        b.taskGroupSecondField = "b";
+        b.fallbackHomeTaskField = "C6";
+        b.gestureEndRecentsField = "q";
+        b.fallbackBindGroupsMethod = "N1";
         b.fallbackShouldAddStubMethod = "X2";
         b.fallbackPrepareGestureEndMethod = "F2";
-
         b.recentsStateControllerClass = "ap3";
         b.layoutManagerClass = "ix5";
         b.layoutMergeClass = "lx5";
-
+        b.layoutV2FlagClass = null;
+        b.layoutV2FlagMethod = null;
+        b.layoutSetActivePresetMethod = "n";
+        b.layoutActivePresetField = "e";
+        b.layoutAppliedPresetField = "f";
+        b.layoutRuntimeStateField = "i";
+        b.layoutActiveMergeField = "q";
+        b.layoutMergeTargetField = "c";
+        b.layoutStateControllerViewField = "r";
+        b.layoutStackPresetField = "q";
+        b.layoutIdleRuntimeField = "c";
+        b.layoutStackedSettingMethod = "d";
         b.taskOrientedStateClass = "p39";
+        b.taskBindMethod = "D";
+        b.taskViewResetMethod = "A";
+        b.stackLaunchAnimField = "l2";
+        b.stackAdjacentAnimField = "m2";
         b.stackPressedField = "i2";
+        b.oplusTaskLaunchAnimField = "r1";
+        b.oplusTaskAdjacentAnimField = "L1";
+        b.taskSnapshotScaleField = "J";
+        b.taskActivityField = "L";
+        b.thumbOwnerField = "c";
+        b.thumbTaskField = "A";
+        b.thumbHelperField = "y";
+        b.thumbSkipFloatDrawField = "M";
+        b.thumbDataField = "B";
+        b.thumbDataInsetsField = "d";
+        b.thumbHelperMatrixField = "b";
+        b.thumbHelperExtField = "c";
+        b.thumbPositionMethod = "b";
+        b.thumbClipTopField = "a";
+        b.thumbClipSideField = "b";
+        b.thumbClipScaleField = "c";
+        b.thumbRefreshMethod = "i";
+        b.recentsGestureEndOnSuper = true;
+        b.fallbackBindGroupsOnSuper = false;
         return new LauncherSymbols(b);
     }
 
@@ -636,10 +704,21 @@ final class LauncherSymbols {
         return versionCode == V17_5_5 || versionCode == V17_6_4;
     }
 
-    /** Unknown builds fall back to the newest row; every hook still validates its own API shape. */
+    /** Exact builtin lookup only: returns null when this launcher build has no dedicated table. */
     static LauncherSymbols forVersion(long versionCode) {
         if (versionCode == V17_5_5) return V17_5_5_SYMBOLS;
-        return V17_6_4_SYMBOLS;
+        if (versionCode == V17_6_4) return V17_6_4_SYMBOLS;
+        return null;
+    }
+
+    /**
+     * Explicit prior-candidate table for unknown OTA builds when {@link #forVersion} returns null.
+     * Not a verified match for the runtime version; callers must mark provenance as unverified prior
+     * and rely on per-key/group structural checks (and later runtime probing) rather than trusting it blindly.
+     */
+    static LauncherSymbols priorCandidateFor(long versionCode) {
+        LauncherSymbols exact = forVersion(versionCode);
+        return exact != null ? exact : V17_6_4_SYMBOLS;
     }
 
     boolean isComplete() {
