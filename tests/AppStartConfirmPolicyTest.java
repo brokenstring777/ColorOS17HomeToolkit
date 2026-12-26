@@ -32,6 +32,31 @@ public final class AppStartConfirmPolicyTest {
         check(!AppStartConfirmPolicy.looksLikePackage(""), "empty rejected");
         check(!AppStartConfirmPolicy.looksLikePackage("not a package"), "spaces rejected");
         check(!AppStartConfirmPolicy.looksLikePackage("foo/bar"), "slash rejected");
+        java.util.Set<String> fallback = new java.util.HashSet<>(java.util.Arrays.asList(
+                "bitpit.launcher", "com.android.launcher", "com.oppo.launcher", "com.android.launcher3"));
+
+        // D4-A: resolved HOME is authoritative; non-default stock launcher is NOT allowed
+        check(AppStartConfirmPolicy.isAllowedHomeCaller("bitpit.launcher", "bitpit.launcher", fallback),
+                "Niagara caller allowed when HOME resolved");
+        check(!AppStartConfirmPolicy.isAllowedHomeCaller("com.android.launcher", "bitpit.launcher", fallback),
+                "stock launcher NOT allowed when HOME is Niagara");
+        check(AppStartConfirmPolicy.isAllowedHomeCaller("com.android.launcher", "com.android.launcher", fallback),
+                "stock launcher allowed when it IS default HOME");
+        check(!AppStartConfirmPolicy.isAllowedHomeCaller("com.example.app", "bitpit.launcher", fallback),
+                "ordinary app caller not allowed");
+
+        // D4-A: unresolved HOME falls back to conservative whitelist
+        check(AppStartConfirmPolicy.isAllowedHomeCaller("bitpit.launcher", null, fallback),
+                "fallback whitelist applies when HOME unresolved");
+        check(AppStartConfirmPolicy.isAllowedHomeCaller("com.android.launcher", "?", fallback),
+                "invalid HOME value treated as unresolved -> fallback");
+        check(!AppStartConfirmPolicy.isAllowedHomeCaller("com.example.app", null, fallback),
+                "fallback does not allow ordinary apps");
+        check(!AppStartConfirmPolicy.isAllowedHomeCaller("?", "bitpit.launcher", fallback),
+                "unknown caller placeholder rejected");
+        check(!AppStartConfirmPolicy.isAllowedHomeCaller(null, null, fallback),
+                "null caller rejected");
+
         System.out.println("AppStartConfirmPolicyTest passed");
     }
 

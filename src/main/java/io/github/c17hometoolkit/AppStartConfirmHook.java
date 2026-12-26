@@ -33,8 +33,8 @@ import de.robv.android.xposed.XposedHelpers;
  * Intent, int, int)}，是权威来源；ActivityRecord 反射只作为兜底（ColorOS 的
  * {@code ActivityRecord.packageName} 字段存在，但运行时该参数并不总能取到）。
  *
- * <p>门控：只有调用方是桌面（HOME 任务或已知启动器包名）才旁路，其它调用方原样放回，
- * 应用内广告跳转拦截保持不变。
+ * <p>门控：默认 HOME 包名解析成功时严格只放行该包名；仅在解析失败时回退已知启动器白名单，
+ * 其它调用方原样放回，应用内广告跳转拦截保持不变。
  */
 final class AppStartConfirmHook {
     private static final String TAG = "C17HomeToolkit[appstart]: ";
@@ -54,8 +54,11 @@ final class AppStartConfirmHook {
     private static final AtomicBoolean diagnosticDone = new AtomicBoolean();
     private static final Set<String> logged = new HashSet<>();
     private static final Object homeLock = new Object();
+    /** 默认 HOME 解析缓存 TTL：3s 内复用，过期重解析以响应运行时切换默认桌面。 */
+    private static final long HOME_CACHE_TTL_MS = 3_000L;
     /** 运行时解析到的默认 HOME 包名，null = 尚未解析。 */
     private static volatile String resolvedHome;
+    private static volatile long resolvedHomeAtMs;
     private static int logCount;
 
     private AppStartConfirmHook() {}
@@ -210,30 +213,34 @@ final class AppStartConfirmHook {
 
     /**
      * 调用方是否（当前）默认桌面。
-     * 以运行时解析的 HOME 包名为准；写死包名只作为解析失败时的兜底，避免误放行任意应用。
+     * 以运行时解析的 HOME 包名为准；写死包名只作为解析失败时的兜底，避免误放行非默认桌面。
      */
     private static boolean matchesHome(String pkg, String homePkg) {
-        if (pkg == null || "?".equals(pkg)) {
-            return false;
-        }
-        return (homePkg != null && homePkg.equals(pkg)) || LAUNCHER_PACKAGES.contains(pkg);
+        return AppStartConfirmPolicy.isAllowedHomeCaller(pkg, homePkg, LAUNCHER_PACKAGES);
     }
 
     /** 运行时解析默认 HOME 包名：优先 getHomeActivities，其次 resolveActivity；解析失败不缓存，允许下次重试。 */
     private static String homePackage() {
+        long now = android.os.SystemClock.elapsedRealtime();
         String cached = resolvedHome;
-        if (cached != null) {
+        if (cached != null && now - resolvedHomeAtMs < HOME_CACHE_TTL_MS) {
             return cached;
         }
         synchronized (homeLock) {
-            if (resolvedHome != null) {
-                return resolvedHome;
+            now = android.os.SystemClock.elapsedRealtime();
+            cached = resolvedHome;
+            if (cached != null && now - resolvedHomeAtMs < HOME_CACHE_TTL_MS) {
+                return cached;
             }
             String found = resolveHomeFromSystemContext();
             if (found != null && looksLikePackage(found)) {
                 resolvedHome = found;
+                resolvedHomeAtMs = now;
                 return found;
             }
+            // 解析失败不续用旧缓存：本轮回退白名单，下轮重试解析。
+            resolvedHome = null;
+            resolvedHomeAtMs = 0L;
             return null;
         }
     }

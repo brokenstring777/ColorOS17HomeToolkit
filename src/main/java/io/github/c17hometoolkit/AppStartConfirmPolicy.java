@@ -35,6 +35,21 @@ public final class AppStartConfirmPolicy {
                 || "float".equals(name) || "double".equals(name) || "void".equals(name);
     }
 
+    /**
+     * D4-A caller policy:
+     * - When default HOME resolves to a valid package, ONLY that package is allowed
+     *   (fallback launcher whitelist is not mixed in for non-default launchers).
+     * - Only when resolvedHomePkg is unresolved/invalid, fall back to fallbackWhitelist.
+     */
+    public static boolean isAllowedHomeCaller(String pkg, String resolvedHomePkg,
+                                              java.util.Set<String> fallbackWhitelist) {
+        if (!looksLikePackage(pkg)) return false;
+        if (looksLikePackage(resolvedHomePkg)) {
+            return resolvedHomePkg.equals(pkg);
+        }
+        return fallbackWhitelist != null && fallbackWhitelist.contains(pkg);
+    }
+
     /** Package-shaped string such as com.example.app (rejects "?", "", random strings). */
     public static boolean looksLikePackage(String value) {
         if (value == null || value.length() < 3 || value.length() > 128) return false;
