@@ -55,6 +55,12 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     private static volatile String activePackage = TARGET_PACKAGES[0];
     /** versionCode of the hooked launcher, used to pick the obfuscation symbol table. */
     private static volatile long activeVersionCode = LauncherSymbols.V17_6_4;
+    private static volatile String activeVersionName = "unknown";
+    private static volatile boolean launcherAllSettled = false;
+    private static final AtomicBoolean VERSION_LOGGED = new AtomicBoolean();
+    private static final Object LAUNCHER_INSTALL_LOCK = new Object();
+    private static final java.util.concurrent.atomic.AtomicInteger LAUNCHER_RETRY_PASSES =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     static boolean isTargetPackage(String name) {
         for (String target : TARGET_PACKAGES) {
@@ -86,7 +92,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             return;
         }
         activePackage = pkg.packageName;
-        AtomicBoolean initialized = new AtomicBoolean();
+        int entryHooks = 0;
 
         /*
          * Entry point note: `handleLoadPackage` runs after Application.attach has already
@@ -99,9 +105,10 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                installLauncherHooks((Application) param.thisObject, pkg.classLoader, initialized);
+                installLauncherHooks((Application) param.thisObject, pkg.classLoader);
             }
         });
+        entryHooks++;
         try {
             Class<?> instrumentation = XposedHelpers.findClass("android.app.Instrumentation",
                     pkg.classLoader);
@@ -111,13 +118,13 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             Object app = param.args[0];
                             if (app instanceof Application) {
-                                installLauncherHooks((Application) app, pkg.classLoader, initialized);
+                                installLauncherHooks((Application) app, pkg.classLoader);
                             }
                         }
                     });
+            entryHooks++;
         } catch (Throwable error) {
-            HookSettings.log(TAG + "callApplicationOnCreate hook unavailable; relying on attach");
-            HookSettings.log(error);
+            HookSettings.logError(TAG + "callApplicationOnCreate hook unavailable; relying on attach", error);
         }
         /*
          * The launcher's own Application is the reliable trigger on this ROM: it belongs to the
@@ -132,39 +139,92 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam param) {
                     Object app = param.thisObject;
                     if (app instanceof Application) {
-                        installLauncherHooks((Application) app, pkg.classLoader, initialized);
+                        installLauncherHooks((Application) app, pkg.classLoader);
                     }
                 }
             });
+            entryHooks++;
         } catch (Throwable error) {
-            HookSettings.log(TAG + "launcher Application hook unavailable");
-            HookSettings.log(error);
+            HookSettings.logError(TAG + "launcher Application hook unavailable", error);
+        }
+        HealthTracker.attachContext(null, "launcher");
+        String entryStatus = entryHooks >= 2 ? InstallStatusPolicy.INSTALLED
+                : (entryHooks == 1 ? InstallStatusPolicy.DEGRADED : InstallStatusPolicy.FAILED);
+        HealthTracker.recordGroup("l_entry_triggers", "桌面进程入口触发器", entryStatus,
+                entryHooks, 1, "registered " + entryHooks + "/3 entry hooks", true);
+    }
+
+    /**
+     * Installs launcher patches group by group. Each group is atomic and idempotent:
+     * settled groups are skipped on subsequent entry triggers; unsettled groups (DEFERRED /
+     * FAILED / ROLLED_BACK) are retried up to InstallStatusPolicy.MAX_GROUP_ATTEMPTS.
+     */
+    private static void installLauncherHooks(Application app, ClassLoader loader) {
+        if (app == null) return;
+        synchronized (LAUNCHER_INSTALL_LOCK) {
+            if (launcherAllSettled) return;
+            HookSettings.initialize(app);
+            HealthTracker.attachContext(app, "launcher");
+            if (!verifyLauncherVersion(app)) {
+                HookSettings.logError(TAG + "launcher PackageInfo unreadable; scheduling retry");
+                scheduleLauncherInstallRetry(app, loader);
+                return;
+            }
+            LauncherSymbols symbols = LauncherSymbols.forVersion(activeVersionCode);
+            HealthTracker.configureLauncher(app, activeVersionCode, activeVersionName, symbols);
+            HookSettings.log(TAG + "using launcher symbol table: " + symbols.versionLabel);
+
+            HookInstall.runGroup("l_recents_stack", "上滑卡片栈能力判定", 1,
+                    () -> RecentsStackHook.install(app, loader, symbols));
+            HookInstall.runGroup("l_layout_preset", "上滑面板布局预设", 3,
+                    () -> RecentsLayoutPresetHook.install(app, loader, symbols));
+            HookInstall.runGroup("l_panorama", "全景概览返回桌面保持", 2,
+                    () -> PanoramaHomeHook.install(loader, symbols));
+            HookInstall.runGroup("l_home_card", "上滑手势桌面卡片目标判定", 3,
+                    () -> RecentsHomeCardHook.install(app, loader, symbols));
+            HookInstall.runGroup("l_thumbnail", "第三方桌面缩略图显示抑制", 2,
+                    () -> RecentsThumbnailHook.install(app, loader, symbols));
+            HookInstall.runGroup("l_task_scale", "任务窗口缩放比例修正", 4,
+                    () -> RecentsTaskScaleHook.install(app, loader, symbols));
+            HookInstall.runGroup("l_landscape_fix", "横屏手势闪烁与方向锁定修正", 4,
+                    () -> installLandscapeFixHook(loader, symbols));
+            HookInstall.runGroup("l_landscape_defer_home", "横屏浮窗/分屏回桌面延迟", 4,
+                    () -> {
+                        if (!symbols.hasDeferredHomeLaunch()) {
+                            HookInstall.inactive("symbol table has no deferred-home launch methods");
+                            return;
+                        }
+                        installLandscapeFloatingHomeDeferHook(loader, symbols);
+                    });
+            HookInstall.runGroup("l_trigger_panel", "触发器面板绑定与注入", 1,
+                    () -> installTriggerPanelHook(loader, symbols));
+            HookInstall.runGroup("l_surface", "回桌面底层 Surface 可见性", 3,
+                    () -> installSurfaceHook(loader, symbols));
+            HookInstall.runGroup("l_home_target", "回桌面动画排除 HOME 目标", 1,
+                    () -> installHomeTargetHook(loader, symbols));
+            HookInstall.runGroup("l_configuration", "横竖屏切换触发器保持", 1,
+                    () -> installConfigurationHook(loader, symbols));
+            HookInstall.runGroup("l_home_key", "按键返回桌面动画抑制", 1,
+                    () -> installHomeKeyHook(loader, symbols));
+            HookInstall.runGroup("l_gesture_anim", "手势回桌面动画补齐与防闪", 2,
+                    () -> installGestureAnimationHook(loader, symbols));
+
+            if (!HealthTracker.hasUnsettledGroups()) {
+                launcherAllSettled = true;
+            } else {
+                scheduleLauncherInstallRetry(app, loader);
+            }
         }
     }
 
-    /** Installs every launcher-side patch exactly once, whichever entry point arrives first. */
-    private static void installLauncherHooks(Application app, ClassLoader loader,
-                                              AtomicBoolean initialized) {
-        if (app == null || !initialized.compareAndSet(false, true)) return;
-        HookSettings.initialize(app);
-        if (!verifyLauncherVersion(app)) {
-            return;
-        }
-        LauncherSymbols symbols = LauncherSymbols.forVersion(activeVersionCode);
-        HookSettings.log(TAG + "using launcher symbol table: " + symbols.versionLabel);
-        RecentsStackHook.install(app, loader, symbols);
-        RecentsLayoutPresetHook.install(app, loader, symbols);
-        PanoramaHomeHook.install(loader, symbols);
-        RecentsHomeCardHook.install(app, loader, symbols);
-        RecentsThumbnailHook.install(app, loader, symbols);
-        RecentsTaskScaleHook.install(app, loader, symbols);
-        installLandscapeFixHook(loader, symbols);
-        installTriggerPanelHook(loader, symbols);
-        installSurfaceHook(loader, symbols);
-        installHomeTargetHook(loader, symbols);
-        installConfigurationHook(loader, symbols);
-        installHomeKeyHook(loader, symbols);
-        installGestureAnimationHook(loader, symbols);
+    private static void scheduleLauncherInstallRetry(final Application app, final ClassLoader loader) {
+        if (LAUNCHER_RETRY_PASSES.getAndIncrement() >= 3) return;
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (HealthTracker.hasUnsettledGroups()) {
+                HookSettings.log(TAG + "retrying unsettled launcher hook groups");
+                installLauncherHooks(app, loader);
+            }
+        }, 2500L);
     }
 
     /**
@@ -180,13 +240,15 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             long code = pi.getLongVersionCode();
             boolean known = LauncherSymbols.isKnownVersion(code);
             activeVersionCode = code;
-            HookSettings.log(TAG + "loaded in " + pkg + " versionName=" + pi.versionName
-                    + " versionCode=" + code
-                    + (known ? " (verified build)" : " (unverified build: falling back to newest table, hooks validate defensively)"));
+            activeVersionName = String.valueOf(pi.versionName);
+            if (VERSION_LOGGED.compareAndSet(false, true)) {
+                HookSettings.log(TAG + "loaded in " + pkg + " versionName=" + pi.versionName
+                        + " versionCode=" + code
+                        + (known ? " (verified build)" : " (unverified build: falling back to newest table, hooks validate defensively)"));
+            }
             return true;
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to read launcher PackageInfo; skipping hooks");
-            HookSettings.log(error);
+            HookSettings.logError(TAG + "failed to read launcher PackageInfo", error);
             return false;
         }
     }
@@ -259,7 +321,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             AtomicBoolean failed = new AtomicBoolean();
 
             Runnable[] noop = null; // unused
-            XposedHelpers.findAndHookMethod(g0Class, "test", Object.class, new XC_MethodHook() {
+            HookInstall.track(XposedHelpers.findAndHookMethod(g0Class, "test", Object.class, new XC_MethodHook() {
                 private void bindIfFallback(Object g0Obj, boolean fromAfter) {
                     if (failed.get()) return;
                     try {
@@ -345,15 +407,18 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     bindIfFallback(param.thisObject, true);
                 }
-            });
-            if (symbols.hasTriggerFocus()) {
+            }));
+            HookInstall.runGroup("l_trigger_focus", "触发器焦点窗口过滤", 3, () -> {
+                if (!symbols.hasTriggerFocus()) {
+                    HookInstall.inactive("symbol table reports trigger focus API absent");
+                    return;
+                }
                 TriggerFocusHook.install(loader, multiTriggerClass, symbols);
-            }
+            });
             HookSettings.log(TAG + API_TAG + "installed trigger panel hook (" + symbols.predicateClass
                     + ".test -> MultiTriggerPanelView)");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported trigger panel API; no trigger panel hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -387,7 +452,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
 
-            XposedBridge.hookMethod(transform, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(transform, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.hasThrowable() || failed.get()) return;
@@ -435,7 +500,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "surface", error);
                     }
                 }
-            });
+            }));
 
             XC_MethodHook finishShow = new XC_MethodHook() {
                 @Override
@@ -461,16 +526,15 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     });
                 }
             };
-            XposedBridge.hookMethod(endRunningAnim, finishShow);
-            XposedBridge.hookMethod(finishToHome, finishShow);
+            HookInstall.track(XposedBridge.hookMethod(endRunningAnim, finishShow));
+            HookInstall.track(XposedBridge.hookMethod(finishToHome, finishShow));
 
             HookSettings.log(TAG + API_TAG + "installed surface hook ("
                     + symbols.fallbackSwipeClass + "." + symbols.homeTransformMethod + " -> "
                     + symbols.surfacePropertiesClass + "." + symbols.surfaceShowMethod + ", defer="
                     + HookSettings.deferHomeSurfaceForDebug() + ")");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported surface API; no surface hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -502,7 +566,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             final Object expectedAnim = swipeToHome;
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
-            XposedHelpers.findAndHookMethod(helper, symbols.rectTransformIsAppTargetMethod, int.class, target, new XC_MethodHook() {
+            HookInstall.track(XposedHelpers.findAndHookMethod(helper, symbols.rectTransformIsAppTargetMethod, int.class, target, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get() || param.hasThrowable() || !Boolean.TRUE.equals(param.getResult())) return;
@@ -522,12 +586,11 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "home target", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + API_TAG + "installed home target hook ("
                     + symbols.rectTransformHelperClass + "." + symbols.rectTransformIsAppTargetMethod + ")");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported home target API; no home target hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -559,7 +622,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
 
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
-            XposedHelpers.findAndHookMethod(lifecycle, "onActivityDestroyed", Activity.class, new XC_MethodHook() {
+            HookInstall.track(XposedHelpers.findAndHookMethod(lifecycle, "onActivityDestroyed", Activity.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (failed.get()) return;
@@ -607,11 +670,10 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "configuration", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + API_TAG + "installed configuration hook (AbsSwipeUpHandler$1.onActivityDestroyed)");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported configuration API; no configuration hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -639,7 +701,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
 
             AtomicBoolean reported = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
-            XposedHelpers.findAndHookMethod(service, symbols.tisSimulateUpSlideMethod, boolean.class, new XC_MethodHook() {
+            HookInstall.track(XposedHelpers.findAndHookMethod(service, symbols.tisSimulateUpSlideMethod, boolean.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!Boolean.TRUE.equals(param.args[0])) return;
@@ -680,17 +742,13 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                             HookSettings.log(TAG + "dispatched Home without simulated exit animation");
                         }
                     } catch (Throwable error) {
-                        if (failed.compareAndSet(false, true)) {
-                            HookSettings.log(TAG + "home key check failed; using OEM behavior");
-                            HookSettings.log(error);
-                        }
+                        reportFailure(failed, "home key", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + API_TAG + "installed home key hook (" + service.getSimpleName() + ".simulateUpSlide)");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported home key API; no home key hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -749,7 +807,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             WeakHashMap<Object, Runnable> pendingLandscapeFinishes = new WeakHashMap<>();
 
             AtomicBoolean failed = new AtomicBoolean();
-            XposedBridge.hookMethod(animate, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(animate, new XC_MethodHook() {
                 private boolean isLandscapeSwipe(Object handler, Object device) {
                     try {
                         if (isLandscapeField != null && isLandscapeField.getBoolean(handler)) return true;
@@ -827,9 +885,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "gesture animation", error);
                     }
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(handleTaskAppeared, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(handleTaskAppeared, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get() || param.hasThrowable()) return;
@@ -859,12 +917,12 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "gesture animation", error);
                     }
                 }
-            });
+            }));
 
             if (symbols.hasHomeFactoryOverride() && factory != null) {
                 final Field ownerF = factoryOwner, alphaF = factoryAlpha, shiftF = factoryShift;
                 final Method updateF = updateValue;
-                XposedHelpers.findAndHookMethod(factory, symbols.homeFactoryUpdateMethod, float.class, new XC_MethodHook() {
+                HookInstall.track(XposedHelpers.findAndHookMethod(factory, symbols.homeFactoryUpdateMethod, float.class, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (failed.get() || !HookSettings.skipGestures()) return;
@@ -882,15 +940,14 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                             reportFailure(failed, "gesture animation", error);
                         }
                     }
-                });
+                }));
             }
             HookSettings.log(TAG + API_TAG + "installed gesture animation hook ("
                     + symbols.swipeAnimateMethod + " + " + symbols.fallbackTaskAppearedMethod
                     + (symbols.hasHomeFactoryOverride()
                             ? " + " + symbols.homeFactoryClass + "." + symbols.homeFactoryUpdateMethod : "") + ")");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported gesture animation API; no gesture animation hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -938,7 +995,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             AtomicBoolean loggedOrientation = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
 
-            XposedHelpers.findAndHookConstructor(
+            HookInstall.track(XposedHelpers.findAndHookConstructor(
                     orientedStateClass, Context.class, activityInterfaceClass, boolean.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
@@ -951,9 +1008,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                                 reportFailure(failed, "landscape oriented-state", error);
                             }
                         }
-                    });
+                    }));
 
-            XposedHelpers.findAndHookMethod(
+            HookInstall.track(XposedHelpers.findAndHookMethod(
                     recentsActivityClass, "onCreate", Bundle.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
@@ -969,9 +1026,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                                 reportFailure(failed, "landscape onCreate", error);
                             }
                         }
-                    });
+                    }));
 
-            XposedHelpers.findAndHookMethod(
+            HookInstall.track(XposedHelpers.findAndHookMethod(
                     Activity.class, "setRequestedOrientation", int.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
@@ -988,7 +1045,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                                 reportFailure(failed, "landscape setRequestedOrientation", error);
                             }
                         }
-                    });
+                    }));
 
             if (symbols.hasPanelReset()) {
                 Class<?> recentsViewBase = XposedHelpers.findClass(symbols.recentsViewBaseClass, loader);
@@ -1003,7 +1060,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     throw new IllegalStateException("panel reset field type mismatch");
                 }
                 AtomicBoolean loggedPanelReset = new AtomicBoolean();
-                XposedHelpers.findAndHookMethod(recentsViewBase, symbols.recentsViewResetMethod, new XC_MethodHook() {
+                HookInstall.track(XposedHelpers.findAndHookMethod(recentsViewBase, symbols.recentsViewResetMethod, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (failed.get() || param.hasThrowable()) return;
@@ -1025,7 +1082,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                             reportFailure(failed, "landscape panel reset", error);
                         }
                     }
-                });
+                }));
             }
 
             HookSettings.log(TAG + API_TAG + "installed landscape fix hook ("
@@ -1034,12 +1091,8 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     + " + RecentsActivity NOSENSOR"
                     + (symbols.hasPanelReset() ? " + " + symbols.recentsViewBaseClass + "." + symbols.recentsViewResetMethod + " reset" : "")
                     + ")");
-            if (symbols.hasDeferredHomeLaunch()) {
-                installLandscapeFloatingHomeDeferHook(loader, symbols);
-            }
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported landscape fix API; no landscape hook installed");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -1108,7 +1161,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
             WeakHashMap<Object, DeferredHomeLaunch> deferredHomeMap = new WeakHashMap<>();
             AtomicBoolean failed = new AtomicBoolean();
 
-            XposedBridge.hookMethod(startHomeMethod, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(startHomeMethod, new XC_MethodHook() {
                 private boolean isLandscapeSwipe(Object handler) {
                     try {
                         if (isLandscapeField != null && isLandscapeField.getBoolean(handler)) return true;
@@ -1158,9 +1211,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "landscape deferred-home L2", error);
                     }
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(finishZoomMethod, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(finishZoomMethod, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (failed.get()) return;
@@ -1182,9 +1235,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         dispatchDeferredHome(mainHandler, pending, 0L, "zoom-finish-fallback");
                     }
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(finishToHomeMethod, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(finishToHomeMethod, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get()) return;
@@ -1197,9 +1250,9 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     dispatchDeferredHome(mainHandler, pending, delayMs,
                             "transition-finish(q2=" + pending.selectedType + ")");
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(onAnimCancelMethod, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(onAnimCancelMethod, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get()) return;
@@ -1221,7 +1274,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                         reportFailure(failed, "landscape deferred-home cancel", error);
                     }
                 }
-            });
+            }));
 
             HookSettings.log(TAG + API_TAG + "installed landscape floating-window deferred-Home hook ("
                     + symbols.fallbackSwipeClass + "." + symbols.fallbackStartHomeMethod + " + "
@@ -1229,8 +1282,7 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
                     + "c." + symbols.finishToHomeMethod + " + "
                     + symbols.animListenerClass + ".onAnimationCancel)");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "unsupported landscape deferred-Home API; skipping deferred-Home hook");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -1273,9 +1325,18 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     }
 
     private static void reportFailure(AtomicBoolean failed, String hook, Throwable error) {
-        if (failed.compareAndSet(false, true)) {
-            HookSettings.log(TAG + "disabled " + hook + " patch after incompatible API");
-            HookSettings.log(error);
-        }
+        HookInstall.noteRuntimeError(groupForHook(hook), failed, error);
+    }
+
+    private static String groupForHook(String hook) {
+        if ("trigger panel".equals(hook)) return "l_trigger_panel";
+        if ("surface".equals(hook)) return "l_surface";
+        if ("home target".equals(hook)) return "l_home_target";
+        if ("configuration".equals(hook)) return "l_configuration";
+        if ("home key".equals(hook)) return "l_home_key";
+        if ("gesture animation".equals(hook)) return "l_gesture_anim";
+        if (hook != null && hook.startsWith("landscape deferred-home")) return "l_landscape_defer_home";
+        if (hook != null && hook.startsWith("landscape")) return "l_landscape_fix";
+        return "l_trigger_panel";
     }
 }

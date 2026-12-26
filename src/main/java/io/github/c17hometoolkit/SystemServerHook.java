@@ -29,25 +29,88 @@ import de.robv.android.xposed.XposedHelpers;
  */
 final class SystemServerHook {
     private static final String TAG = "C17HomeToolkit[sys]: ";
-    private static final AtomicBoolean installed = new AtomicBoolean();
+    private static final Object INSTALL_LOCK = new Object();
+    private static final AtomicBoolean SYSTEM_SETTINGS_INIT = new AtomicBoolean();
     /** Delays at which the starting-surface alpha is re-applied after creation (ms). */
     private static final long[] SURFACE_ALPHA_RETRY_DELAYS_MS = {60L, 150L, 320L, 640L};
 
     private SystemServerHook() {}
 
     static void install(ClassLoader loader) {
-        if (!installed.compareAndSet(false, true)) {
-            return;
+        synchronized (INSTALL_LOCK) {
+            HealthTracker.attachContext(null, "system_server");
+            HookSettings.log(TAG + "installing system_server hooks (group-tracked)");
+            HookInstall.runGroup("sys_landscape_flex", "横屏上滑小窗过渡 (系统框架)", 1,
+                    () -> installLandscapeFlexibleTransitionHook(loader));
+            HookInstall.runGroup("sys_seamless_home", "返回桌面无缝旋转识别 (系统框架)", 1,
+                    () -> installSeamlessLauncherHook(loader));
+            HookInstall.runGroup("sys_fixed_rot_flex", "小窗后方桌面旋转修复 (系统框架)", 2,
+                    () -> installFixedRotationBehindFlexibleHooks(loader));
+            HookInstall.runGroup("sys_a11y_guard", "Niagara 无障碍保活 (系统框架)", 2,
+                    () -> installAccessibilityGuardHooks(loader));
+            HookInstall.runGroup("sys_surface_guard", "第三方桌面启动黑屏抑制 (系统框架)", 4,
+                    () -> installOplusStartingSurfaceHook(loader));
+            HookInstall.runGroup("sys_surface_publish", "启动层透明度事务保护 (系统框架)", 1,
+                    () -> installStartingSurfacePublishGuard(loader));
+            HookInstall.runGroup("sys_surface_move", "启动层移动透明度保护 (系统框架)", 1,
+                    () -> installStartingSurfaceMoveGuard(loader));
+            HookInstall.runGroup("sys_surface_bitmap", "第三方桌面缓存快照抑制 (系统框架)", 2,
+                    () -> installStartingSurfaceBitmapGuard(loader));
+            HookInstall.runGroup("sys_wallpaper_guard", "返回桌面壁纸可见性保持 (系统框架)", 2,
+                    () -> installWallpaperVisibilityHook(loader));
+            HookInstall.runGroup("sys_app_start_confirm", "应用跳转确认跳过 (系统框架)", 1,
+                    () -> AppStartConfirmHook.install(loader));
+            installDefaultHomeAndSettings(loader);
         }
-        HookSettings.log(TAG + "installing system_server hooks");
-        installLandscapeFlexibleTransitionHook(loader);
-        installSeamlessLauncherHook(loader);
-        installFixedRotationBehindFlexibleHooks(loader);
-        installAccessibilityGuardHooks(loader);
-        installOplusStartingSurfaceHook(loader);
-        installWallpaperVisibilityHook(loader);
-        AppStartConfirmHook.install(loader);
-        NavigationServerHooks.install(loader);
+    }
+
+    /** Default HOME preservation and system settings init, decoupled from hardcoded model/ROM gates. */
+    private static void installDefaultHomeAndSettings(ClassLoader loader) {
+        HookInstall.runGroup("sys_home_ready_hook", "系统启动完成监听 (系统框架)", 1, () -> {
+            HookInstall.track(XposedHelpers.findAndHookMethod(
+                    "com.android.server.wm.ActivityTaskManagerService", loader, "onSystemReady",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Object ctx = XposedHelpers.getObjectField(param.thisObject, "mContext");
+                                if (ctx instanceof android.content.Context) {
+                                    onSystemContextAvailable((android.content.Context) ctx, loader);
+                                }
+                            } catch (Throwable error) {
+                                HookSettings.logError(TAG + "onSystemReady context lookup failed", error);
+                            }
+                        }
+                    }));
+        });
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        for (long delayMs : new long[]{3000L, 7000L, 15000L}) {
+            main.postDelayed(() -> {
+                try {
+                    Class<?> at = XposedHelpers.findClass("android.app.ActivityThread", null);
+                    Object thread = XposedHelpers.callStaticMethod(at, "currentActivityThread");
+                    Object ctx = thread == null ? null : XposedHelpers.callMethod(thread, "getSystemContext");
+                    if (ctx instanceof android.content.Context) onSystemContextAvailable((android.content.Context) ctx, loader);
+                } catch (Throwable error) {
+                    HookSettings.logError(TAG + "fallback system context lookup failed", error);
+                }
+            }, delayMs);
+        }
+    }
+
+    private static void onSystemContextAvailable(android.content.Context context, ClassLoader loader) {
+        if (context == null) return;
+        HealthTracker.configureSystemServer(context);
+        if (SYSTEM_SETTINGS_INIT.compareAndSet(false, true)) {
+            HookSettings.initializeForSystemServer(context, new android.os.Handler(android.os.Looper.getMainLooper()), null);
+        }
+        HookInstall.runGroup("sys_default_home", "默认桌面保持 (系统框架)", 2, () -> {
+            if (!ColorOS17HomeToolkitHook.verifyLauncherVersion(context)) {
+                HookInstall.defer("launcher PackageInfo not readable yet");
+                return;
+            }
+            DefaultHomeHook.install(context, loader);
+        });
     }
 
     /**
@@ -65,7 +128,7 @@ final class SystemServerHook {
                     ftcClass, "isFixRotationLandScapeRecentToFlexible", taskClass);
 
             AtomicBoolean failed = new AtomicBoolean();
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get() || param.hasThrowable()
@@ -105,11 +168,10 @@ final class SystemServerHook {
                         reportFailure(failed, "isFixRotationLandScapeRecentToFlexible", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + "installed FlexibleTaskController.isFixRotationLandScapeRecentToFlexible hook");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install isFixRotationLandScapeRecentToFlexible hook");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -126,7 +188,7 @@ final class SystemServerHook {
 
             AtomicBoolean logged = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failed.get() || param.hasThrowable()
@@ -148,11 +210,10 @@ final class SystemServerHook {
                         reportFailure(failed, "DisplayContentExtImpl.isLauncherActivity", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + "installed DisplayContentExtImpl.isLauncherActivity hook");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install DisplayContentExtImpl.isLauncherActivity hook");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -169,7 +230,7 @@ final class SystemServerHook {
             Method shouldApply = XposedHelpers.findMethodExact(
                     ftcClass, "shouldApplyFixedRotationForNonTopVisibleActivity", arClass);
             AtomicBoolean failedShould = new AtomicBoolean();
-            XposedBridge.hookMethod(shouldApply, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(shouldApply, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failedShould.get() || param.hasThrowable()
@@ -193,14 +254,14 @@ final class SystemServerHook {
                         reportFailure(failedShould, "shouldApplyFixedRotationForNonTopVisibleActivity", error);
                     }
                 }
-            });
+            }));
 
             Method applyIfNeeded = XposedHelpers.findMethodExact(
                     ftcClass, "applyFixedRotationIfNeeded", arClass);
             Method applyTransform = XposedHelpers.findMethodExact(
                     ftcClass, "applyFixedRotationTransform", arClass, dcClass, int.class);
             AtomicBoolean failedApply = new AtomicBoolean();
-            XposedBridge.hookMethod(applyIfNeeded, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(applyIfNeeded, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (failedApply.get() || !HookSettings.fixLandscape()) return;
@@ -231,12 +292,11 @@ final class SystemServerHook {
                         reportFailure(failedApply, "applyFixedRotationIfNeeded", error);
                     }
                 }
-            });
+            }));
 
             HookSettings.log(TAG + "installed FlexibleTaskController fixed-rotation Home hooks");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install FlexibleTaskController fixed-rotation Home hooks");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -255,7 +315,7 @@ final class SystemServerHook {
 
             Method onBootPhase = XposedHelpers.findMethodExact(amsClass, "onBootPhase", int.class);
             AtomicBoolean failedBoot = new AtomicBoolean();
-            XposedBridge.hookMethod(onBootPhase, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(onBootPhase, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failedBoot.get()) return;
@@ -268,12 +328,12 @@ final class SystemServerHook {
                         reportFailure(failedBoot, "AMS.onBootPhase", error);
                     }
                 }
-            });
+            }));
 
             Method serviceDisconnected = XposedHelpers.findMethodExact(
                     userStateClass, "serviceDisconnectedLocked", connClass);
             AtomicBoolean failedDisc = new AtomicBoolean();
-            XposedBridge.hookMethod(serviceDisconnected, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(serviceDisconnected, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (failedDisc.get() || !HookSettings.niagaraA11yKeepAlive()) return;
@@ -290,12 +350,11 @@ final class SystemServerHook {
                         reportFailure(failedDisc, "AccessibilityUserState.serviceDisconnectedLocked", error);
                     }
                 }
-            });
+            }));
 
             HookSettings.log(TAG + "installed Niagara accessibility guard hooks (AMS.onBootPhase + serviceDisconnectedLocked)");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install Niagara accessibility guard hooks");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -388,23 +447,23 @@ final class SystemServerHook {
                     }
                 }
             };
-            int neutralized = XposedBridge.hookAllMethods(
-                    surfaceClass, "createSurfaceControl", hideLayer).size();
-            installStartingSurfacePublishGuard(surfaceClass, arClass);
-            installStartingSurfaceBitmapGuard(loader, surfaceClass, arClass);
+            int neutralized = HookInstall.trackAll(XposedBridge.hookAllMethods(
+                    surfaceClass, "createSurfaceControl", hideLayer)).size();
 
             int installed = 0;
             for (String name : new String[] {"attachStartingSurfaceIfNeed", "attachExStartingSurfaceInner"}) {
-                installed += XposedBridge.hookAllMethods(controllerClass, name, attachGuard).size();
+                installed += HookInstall.trackAll(XposedBridge.hookAllMethods(controllerClass, name, attachGuard)).size();
             }
-            installed += XposedBridge.hookAllMethods(
-                    controllerClass, "forceAddStartingSurface", forceGuard).size();
+            installed += HookInstall.trackAll(XposedBridge.hookAllMethods(
+                    controllerClass, "forceAddStartingSurface", forceGuard)).size();
 
             HookSettings.log(TAG + "installed OplusStartingSurface home guard (" + installed
                     + " entry points, " + neutralized + " surface)");
+            if (installed == 0 || neutralized == 0) {
+                throw new IllegalStateException("empty OplusStartingSurface hooks: entry=" + installed + " surface=" + neutralized);
+            }
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install OplusStartingSurface home guard");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -413,9 +472,14 @@ final class SystemServerHook {
      * applyAndPostDelay applies or hands off that transaction. Override the final write in that
      * transaction, not in another transaction that can arrive out of order.
      */
-    private static void installStartingSurfacePublishGuard(Class<?> surfaceClass, Class<?> arClass) {
-        if (!NiagaraCompatPolicy.matchesTargetRuntime(Build.MODEL, Build.VERSION.SDK_INT)) return;
+    private static void installStartingSurfacePublishGuard(ClassLoader loader) {
+        if (!NiagaraCompatPolicy.matchesTargetRuntime(Build.MODEL, Build.VERSION.SDK_INT)) {
+            HookInstall.inactive(NiagaraCompatGate.gateMismatchReason());
+            return;
+        }
         try {
+            Class<?> surfaceClass = XposedHelpers.findClass("com.android.server.wm.OplusStartingSurface", loader);
+            Class<?> arClass = XposedHelpers.findClass("com.android.server.wm.ActivityRecord", loader);
             Method publish = XposedHelpers.findMethodExact(surfaceClass, "applyAndPostDelay", boolean.class);
             Method getSurface = XposedHelpers.findMethodExact(surfaceClass, "getSurfaceControl");
             Field owner = XposedHelpers.findField(surfaceClass, "mActivityRecord");
@@ -437,7 +501,7 @@ final class SystemServerHook {
             }
             AtomicBoolean failed = new AtomicBoolean();
             AtomicInteger samples = new AtomicInteger();
-            XposedBridge.hookMethod(publish, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(publish, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (failed.get()) return;
@@ -465,19 +529,22 @@ final class SystemServerHook {
                         reportFailure(failed, "OplusStartingSurface publish guard", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + "installed Niagara starting-surface publish guard");
-            installStartingSurfaceMoveGuard(surfaceClass, getSurface, owner, pkg, type);
         } catch (Throwable error) {
-            HookSettings.log(TAG + "Niagara starting-surface publish guard unavailable; keeping prior guard");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
     /** The ROM can restore alpha=1 while moving the same placeholder behind Home. */
-    private static void installStartingSurfaceMoveGuard(Class<?> surfaceClass, Method getSurface,
-                                                        Field owner, Field pkg, Field type) {
+    private static void installStartingSurfaceMoveGuard(ClassLoader loader) {
         try {
+            Class<?> surfaceClass = XposedHelpers.findClass("com.android.server.wm.OplusStartingSurface", loader);
+            Class<?> arClass = XposedHelpers.findClass("com.android.server.wm.ActivityRecord", loader);
+            Method getSurface = XposedHelpers.findMethodExact(surfaceClass, "getSurfaceControl");
+            Field owner = XposedHelpers.findField(surfaceClass, "mActivityRecord");
+            Field pkg = XposedHelpers.findField(arClass, "packageName");
+            Field type = XposedHelpers.findField(surfaceClass, "mStartingsurfaceType");
             Method move = XposedHelpers.findMethodExact(surfaceClass, "moveToBackImmediately",
                     SurfaceControl.Transaction.class, String.class);
             Field onBottom = XposedHelpers.findField(surfaceClass, "mIsOnBottom");
@@ -486,7 +553,7 @@ final class SystemServerHook {
             }
             AtomicBoolean failed = new AtomicBoolean();
             AtomicBoolean logged = new AtomicBoolean();
-            XposedBridge.hookMethod(move, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(move, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (failed.get() || param.args[0] == null) return;
@@ -525,19 +592,22 @@ final class SystemServerHook {
                         reportFailure(failed, "OplusStartingSurface move alpha guard", error);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + "installed Niagara starting-surface move alpha guard");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "Niagara starting-surface move alpha guard unavailable");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
     /** Skips the cached bitmap enqueue itself, including the asynchronous and rotated paths. */
-    private static void installStartingSurfaceBitmapGuard(
-            ClassLoader loader, Class<?> surfaceClass, Class<?> arClass) {
-        if (!NiagaraCompatPolicy.matchesTargetRuntime(Build.MODEL, Build.VERSION.SDK_INT)) return;
+    private static void installStartingSurfaceBitmapGuard(ClassLoader loader) {
+        if (!NiagaraCompatPolicy.matchesTargetRuntime(Build.MODEL, Build.VERSION.SDK_INT)) {
+            HookInstall.inactive(NiagaraCompatGate.gateMismatchReason());
+            return;
+        }
         try {
+            Class<?> surfaceClass = XposedHelpers.findClass("com.android.server.wm.OplusStartingSurface", loader);
+            Class<?> arClass = XposedHelpers.findClass("com.android.server.wm.ActivityRecord", loader);
             Class<?> captureFile = XposedHelpers.findClass("com.android.server.wm.OplusCaptureFile", loader);
             Method plain = XposedHelpers.findMethodExact(surfaceClass, "writeSurfaceContent",
                     Rect.class, SurfaceControl.class, Bitmap.class);
@@ -585,17 +655,11 @@ final class SystemServerHook {
                     }
                 }
             };
-            XC_MethodHook.Unhook plainHook = XposedBridge.hookMethod(plain, skipDraw);
-            try {
-                XposedBridge.hookMethod(rotated, skipDraw);
-            } catch (Throwable error) {
-                plainHook.unhook();
-                throw error;
-            }
+            HookInstall.track(XposedBridge.hookMethod(plain, skipDraw));
+            HookInstall.track(XposedBridge.hookMethod(rotated, skipDraw));
             HookSettings.log(TAG + "installed Niagara starting-surface bitmap guard");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "Niagara starting-surface bitmap guard unavailable; keeping prior guards");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -702,8 +766,8 @@ final class SystemServerHook {
                     }
                 }
             };
-            int installed = XposedBridge.hookAllMethods(
-                    controllerClass, "hideWallpapers", keepVisible).size();
+            int installed = HookInstall.trackAll(XposedBridge.hookAllMethods(
+                    controllerClass, "hideWallpapers", keepVisible)).size();
 
             // The real hide path on ColorOS 17 is WindowToken.setClientVisible(false) driven by
             // WallpaperWindowToken.commitVisibility; hideWallpapers() alone is not enough (verified:
@@ -728,12 +792,11 @@ final class SystemServerHook {
                     }
                 }
             };
-            installed += XposedBridge.hookAllMethods(tokenClass, "setClientVisible", blockHide).size();
+            installed += HookInstall.trackAll(XposedBridge.hookAllMethods(tokenClass, "setClientVisible", blockHide)).size();
 
             HookSettings.log(TAG + "installed wallpaper visibility guard (" + installed + " entry points)");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install wallpaper visibility guard");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 
@@ -777,9 +840,22 @@ final class SystemServerHook {
     }
 
     private static void reportFailure(AtomicBoolean failed, String feature, Throwable error) {
-        if (failed.compareAndSet(false, true)) {
-            HookSettings.log(TAG + feature + " failed; disabling hook");
-            HookSettings.log(error);
+        HookInstall.noteRuntimeError(groupForFeature(feature), failed, error);
+    }
+
+    private static String groupForFeature(String feature) {
+        if ("isFixRotationLandScapeRecentToFlexible".equals(feature)) return "sys_landscape_flex";
+        if ("DisplayContentExtImpl.isLauncherActivity".equals(feature)) return "sys_seamless_home";
+        if ("OplusStartingSurface publish guard".equals(feature)) return "sys_surface_publish";
+        if ("OplusStartingSurface move alpha guard".equals(feature)) return "sys_surface_move";
+        if ("OplusStartingSurface bitmap guard".equals(feature)) return "sys_surface_bitmap";
+        if (feature != null && feature.startsWith("OplusStartingSurface")) return "sys_surface_guard";
+        if (feature != null && (feature.startsWith("Wallpaper") || feature.startsWith("WindowToken"))) {
+            return "sys_wallpaper_guard";
         }
+        if (feature != null && (feature.startsWith("shouldApplyFixedRotation") || feature.startsWith("applyFixedRotation"))) {
+            return "sys_fixed_rot_flex";
+        }
+        return "sys_a11y_guard";
     }
 }

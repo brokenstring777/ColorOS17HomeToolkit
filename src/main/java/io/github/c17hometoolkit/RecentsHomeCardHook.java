@@ -17,7 +17,7 @@ final class RecentsHomeCardHook {
     private RecentsHomeCardHook() {}
 
     static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
-        if (!NiagaraCompatGate.matchesTargetRuntime()) return;
+        if (!NiagaraCompatGate.matchesTargetRuntime()) { HookInstall.inactive(NiagaraCompatGate.gateMismatchReason()); return; }
         try {
             Class<?> fallback = XposedHelpers.findClass("com.android.quickstep.fallback.FallbackRecentsView", loader);
             Class<?> groups = XposedHelpers.findClass(symbols.taskGroupClass, loader);
@@ -46,21 +46,21 @@ final class RecentsHomeCardHook {
                     || bind.getReturnType() != void.class
                     || shouldAddStub.getReturnType() != boolean.class
                     || prepareGestureEnd.getReturnType() != void.class
-                    || setCurrentTask.getReturnType() != void.class) return;
+                    || setCurrentTask.getReturnType() != void.class) { HookInstall.fail("home card signature mismatch"); return; }
             for (Field field : new Field[]{first, second, key, intent, homeTaskField, endTargetRecentsField}) {
                 field.setAccessible(true);
             }
             getHomeTaskView.setAccessible(true);
             setCurrentTask.setAccessible(true);
             Object endTargetRecents = endTargetRecentsField.get(null);
-            if (endTargetRecents == null) return;
+            if (endTargetRecents == null) { HookInstall.defer("GestureEndTarget RECENTS enum is still null"); return; }
             AtomicBoolean failed = new AtomicBoolean();
             AtomicBoolean loggedBind = new AtomicBoolean();
             AtomicBoolean loggedStub = new AtomicBoolean();
             AtomicBoolean loggedClear = new AtomicBoolean();
 
             // 1. Filter Niagara HOME placeholder before final task-group bind (io7.N1).
-            XposedBridge.hookMethod(bind, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(bind, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     if (failed.get() || !fallback.isInstance(p.thisObject) || !(p.args[0] instanceof ArrayList)) return;
                     try {
@@ -82,13 +82,13 @@ final class RecentsHomeCardHook {
                             }
                         }
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_home_card", failed, e);
                     }
                 }
-            });
+            }));
 
             // 2. Prevent u29.Y2 (showCurrentTask) from creating a Niagara HOME stub TaskView directly.
-            XposedBridge.hookMethod(shouldAddStub, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(shouldAddStub, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     if (failed.get() || !(p.args[0] instanceof Object[])) return;
                     try {
@@ -108,14 +108,14 @@ final class RecentsHomeCardHook {
                             }
                         }
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_home_card", failed, e);
                     }
                 }
-            });
+            }));
 
             // 3. Clear stale Niagara HOME C6 when E2 cannot schedule its end-listener
             // (either ColorOS 17 passed animSet == null, or our W2 hook skipped creating the stub TaskView).
-            XposedBridge.hookMethod(prepareGestureEnd, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(prepareGestureEnd, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (failed.get() || p.args[1] != endTargetRecents) return;
                     try {
@@ -137,11 +137,11 @@ final class RecentsHomeCardHook {
                             }
                         }
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_home_card", failed, e);
                     }
                 }
-            });
-        } catch (Throwable e) { HookSettings.log(e); }
+            }));
+        } catch (Throwable e) { HookInstall.fail(e); }
     }
 
     private static boolean isHomeIntent(Intent base) {

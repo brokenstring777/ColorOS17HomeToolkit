@@ -27,22 +27,24 @@ final class DefaultHomeHook {
                 Intent.class, List.class, ResolveInfo.class);
         Field user = XposedHelpers.findField(policy, "mUserId");
         Method focusMode = XposedHelpers.findMethodExact(policy, "isInFocusMode");
-        if (before.getReturnType() != ResolveInfo.class || after.getReturnType() != ResolveInfo.class) return;
+        if (before.getReturnType() != ResolveInfo.class || after.getReturnType() != ResolveInfo.class) {
+            HookInstall.fail("OplusDefaultAppPolicyManager method return type mismatch");
+            return;
+        }
 
         RoleManager roles = context.getSystemService(RoleManager.class);
-        if (roles == null) return;
+        if (roles == null) {
+            HookInstall.defer("RoleManager service not available yet");
+            return;
+        }
         Method getRole = XposedHelpers.findMethodExact(RoleManager.class,
                 "getRoleHoldersAsUser", String.class, UserHandle.class);
         AtomicBoolean logged = new AtomicBoolean();
         AtomicBoolean failed = new AtomicBoolean();
-        XC_MethodHook.Unhook beforeHook = XposedBridge.hookMethod(before,
-                callback(roles, getRole, focusMode, user, false, logged, failed));
-        try {
-            XposedBridge.hookMethod(after, callback(roles, getRole, focusMode, user, true, logged, failed));
-        } catch (RuntimeException | Error e) {
-            beforeHook.unhook();
-            throw e;
-        }
+        HookInstall.track(XposedBridge.hookMethod(before,
+                callback(roles, getRole, focusMode, user, false, logged, failed)));
+        HookInstall.track(XposedBridge.hookMethod(after,
+                callback(roles, getRole, focusMode, user, true, logged, failed)));
         HookSettings.log(TAG + "hooks installed");
     }
 
@@ -105,10 +107,7 @@ final class DefaultHomeHook {
                     }
                     if (logged.compareAndSet(false, true)) HookSettings.log(TAG + "preserved selected HOME");
                 } catch (Throwable error) {
-                    if (failed.compareAndSet(false, true)) {
-                        HookSettings.log(TAG + "resolution hook disabled after error");
-                        HookSettings.log(error);
-                    }
+                    HookInstall.noteRuntimeError("sys_default_home", failed, error);
                 }
             }
         };

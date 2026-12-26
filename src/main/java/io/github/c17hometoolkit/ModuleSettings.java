@@ -16,6 +16,9 @@ public final class ModuleSettings {
     public static final String KEEP_DEFAULT_HOME = "keep_default_home";
     public static final String DEFER_HOME_SURFACE = "defer_home_surface";
 
+    public static final String ACTION_LOGS_SYNC = "io.github.c17hometoolkit.action.LOGS_SYNC";
+    public static final String LOGS_GLOBAL_KEY = "c17_logs_enabled";
+
     /**
      * Logging is the only user-configurable item: every other fix stays permanently on so the
      * module cannot end up half-applied. Defaults to on, matching previous behaviour.
@@ -37,6 +40,22 @@ public final class ModuleSettings {
     public static void setLogsEnabled(Context context, boolean enabled) {
         preferences(context).edit().putBoolean(LOGS, enabled).commit();
         context.getContentResolver().notifyChange(URI, null);
+        pushLogsBroadcast(context, enabled);
+    }
+
+    /**
+     * Relays the log switch to the already-running system_server process via explicit package
+     * broadcast (no cold process launch needed, so OplusAppStartupManager does not block it).
+     * system_server persists it into Settings.Global, which launcher observes natively.
+     */
+    public static void pushLogsBroadcast(Context context, boolean enabled) {
+        try {
+            android.content.Intent intent = new android.content.Intent(ACTION_LOGS_SYNC);
+            intent.setPackage("android");
+            intent.putExtra(LOGS, enabled);
+            context.sendBroadcast(intent);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static Bundle read(Context context) {

@@ -27,7 +27,7 @@ final class RecentsTaskScaleHook {
     private RecentsTaskScaleHook() {}
 
     static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
-        if (!NiagaraCompatGate.matchesTargetRuntime()) return;
+        if (!NiagaraCompatGate.matchesTargetRuntime()) { HookInstall.inactive(NiagaraCompatGate.gateMismatchReason()); return; }
         try {
             Class<?> stackTaskViewClass = XposedHelpers.findClass(
                     "com.android.quickstep.views.OplusStackTaskView", loader);
@@ -84,6 +84,7 @@ final class RecentsTaskScaleHook {
                     || launchAnimField.getType() != boolean.class
                     || adjacentAnimField.getType() != boolean.class
                     || snapshotScaleField.getType() != float.class) {
+                HookInstall.fail("task scale signature mismatch");
                 return;
             }
 
@@ -99,7 +100,7 @@ final class RecentsTaskScaleHook {
 
             Object stateDefault = stateDefaultField.get(null);
             Object stateHome = stateHomeField.get(null);
-            if (stateDefault == null || stateHome == null) return;
+            if (stateDefault == null || stateHome == null) { HookInstall.defer("LauncherState static fields null"); return; }
 
             AtomicBoolean failed = new AtomicBoolean();
             AtomicBoolean logged = new AtomicBoolean();
@@ -141,20 +142,20 @@ final class RecentsTaskScaleHook {
                                 + ", J=" + snapshotScale + ")");
                     }
                 } catch (Throwable e) {
-                    if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                    HookInstall.noteRuntimeError("l_task_scale", failed, e);
                 }
             };
 
-            XposedBridge.hookMethod(resetTransformsA, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(resetTransformsA, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     if (failed.get()) return;
                     String homePkg = NiagaraCompatGate.readDefaultHomePackage(app);
                     sanitizer.sanitize(p.thisObject, homePkg, "OplusStackTaskView.A");
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(bindTask, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(bindTask, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     if (failed.get()) return;
@@ -162,7 +163,7 @@ final class RecentsTaskScaleHook {
                     String homePkg = NiagaraCompatGate.readDefaultHomePackage(app);
                     sanitizer.sanitize(p.thisObject, homePkg, "OplusTaskView.bind");
                 }
-            });
+            }));
 
             RecentsSweeper sweeper = (recentsView, reason) -> {
                 if (failed.get() || !(recentsView instanceof ViewGroup)) return;
@@ -178,7 +179,7 @@ final class RecentsTaskScaleHook {
                 }
             };
 
-            XposedBridge.hookMethod(onTransitionComplete, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(onTransitionComplete, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     Object finalState = p.args[0];
@@ -186,19 +187,18 @@ final class RecentsTaskScaleHook {
                         sweeper.sweep(p.thisObject, "onStateTransitionComplete");
                     }
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(onGestureEnd, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(onGestureEnd, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     sweeper.sweep(p.thisObject, "FallbackRecentsView.B2");
                 }
-            });
+            }));
 
             HookSettings.log(TAG + "hook installed");
         } catch (Throwable e) {
-            HookSettings.log(TAG + "hook skipped");
-            HookSettings.log(e);
+            HookInstall.fail(e);
         }
     }
 

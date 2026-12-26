@@ -1,0 +1,288 @@
+package io.github.c17hometoolkit;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Process;
+import android.util.AtomicFile;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Health snapshot registry accessed via SettingsProvider (read-only snapshot for the UI)
+ * and fed by HealthReportReceiver explicit broadcasts (which bypass PMS package-visibility
+ * queries that block launcher from resolving our ContentProvider authority).
+ */
+final class HealthProvider {
+    static final String URI_AUTHORITY = "io.github.c17hometoolkit.settings";
+    static final String METHOD_SNAPSHOT = "health_snapshot";
+
+    private static final String[] LAUNCHER_PACKAGES = {"com.android.launcher", "com.oppo.launcher"};
+    private static final int MAX_JSON_CHARS = 512 * 1024;
+
+    private static final Map<String, Holder> HOLDERS = new HashMap<>();
+    private static final Object LOCK = new Object();
+    private static volatile ExecutorService diskExecutor;
+    private static volatile File stateFile;
+    private static volatile boolean loaded;
+    private static volatile Context appContextRef;
+
+    private static final class Holder {
+        String json;
+        long updatedAt;
+        IBinder binder;
+        IBinder.DeathRecipient recipient;
+        boolean linked;
+    }
+
+    private HealthProvider() {}
+
+    static void setContext(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        appContextRef = app != null ? app : context;
+    }
+
+    static Bundle handleCall(Context context, String method) {
+        ensureInit(context);
+        if (!METHOD_SNAPSHOT.equals(method)) {
+            return errorBundle("unsupported health method: " + method);
+        }
+        int callingUid = Binder.getCallingUid();
+        if (!isAllowedCallerUid(callingUid, true)) return errorBundle("caller uid not allowed");
+        JSONObject root = new JSONObject();
+        try {
+            long now = System.currentTimeMillis();
+            root.put("now", now);
+            JSONArray arr = new JSONArray();
+            synchronized (LOCK) {
+                for (Map.Entry<String, Holder> e : HOLDERS.entrySet()) {
+                    if (e.getKey() != null && e.getKey().startsWith("pid-")) continue;
+                    Holder h = e.getValue();
+                    JSONObject item = new JSONObject();
+                    item.put("key", e.getKey());
+                    item.put("alive", h.linked);
+                    item.put("lastReportWallMs", h.updatedAt);
+                    item.put("ageMs", Math.max(0L, now - h.updatedAt));
+                    item.put("data", new JSONObject(h.json));
+                    arr.put(item);
+                }
+            }
+            root.put("records", arr);
+        } catch (JSONException e) {
+            return errorBundle("snapshot json error");
+        }
+        Bundle result = new Bundle();
+        result.putBoolean("ok", true);
+        result.putString("snapshot", root.toString());
+        return result;
+    }
+
+    /** Called from HealthReportReceiver on a worker thread. */
+    static void handleBroadcast(Context context, Bundle extras) {
+        if (extras == null) return;
+        ensureInit(context);
+        String processKey = extras.getString("processName");
+        String jsonText = extras.getString("json");
+        if (processKey == null || processKey.isEmpty() || processKey.length() > 128) return;
+        if (jsonText == null || jsonText.isEmpty() || jsonText.length() > MAX_JSON_CHARS) return;
+        JSONObject parsed;
+        try {
+            parsed = new JSONObject(jsonText);
+            String role = parsed.optString("role", "");
+            if (!"launcher".equals(role) && !"system_server".equals(role)) return;
+            JSONArray groups = parsed.optJSONArray("groups");
+            if (groups != null && groups.length() > 50) return;
+        } catch (JSONException e) {
+            return;
+        }
+        if ("system_server".equals(parsed.optString("role", ""))) {
+            processKey = "system_server";
+        }
+        storeReport(processKey, parsed.toString(), extras.getBinder("alive"));
+    }
+
+    private static void storeReport(String processKey, String jsonText, IBinder binderToken) {
+        synchronized (LOCK) {
+            Holder h = HOLDERS.get(processKey);
+            if (h == null) {
+                h = new Holder();
+                HOLDERS.put(processKey, h);
+            }
+            if (h.binder != binderToken) {
+                unlinkQuietly(h);
+                h.binder = binderToken;
+                h.linked = false;
+                h.recipient = createRecipient(processKey, binderToken);
+            }
+            if (binderToken != null && !h.linked) {
+                try {
+                    binderToken.linkToDeath(h.recipient, 0);
+                    h.linked = true;
+                } catch (Throwable ignored) {
+                    h.linked = false;
+                }
+            }
+            h.json = jsonText;
+            h.updatedAt = System.currentTimeMillis();
+            persistAsyncLocked();
+        }
+    }
+
+    private static void ensureInit(Context context) {
+        if (context == null || loaded) return;
+        synchronized (LOCK) {
+            if (loaded) return;
+            setContext(context);
+            Context app = appContextRef != null ? appContextRef : context;
+            if (diskExecutor == null) {
+                diskExecutor = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "C17HealthDisk");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            stateFile = new File(app.getFilesDir(), "health_snapshot.json");
+            loadFromDiskLocked(stateFile);
+            loaded = true;
+        }
+    }
+
+    private static void loadFromDiskLocked(File file) {
+        try {
+            if (!file.exists()) return;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try (FileInputStream in = new AtomicFile(file).openRead()) {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) != -1) {
+                    buf.write(chunk, 0, n);
+                    if (buf.size() > MAX_JSON_CHARS * 2) return;
+                }
+            }
+            String raw = buf.toString(StandardCharsets.UTF_8.name());
+            JSONObject root = new JSONObject(raw);
+            JSONObject recs = root.optJSONObject("records");
+            if (recs == null) return;
+            for (Iterator<String> it = recs.keys(); it.hasNext(); ) {
+                String key = it.next();
+                if (key != null && key.startsWith("pid-")) continue;
+                JSONObject entry = recs.optJSONObject(key);
+                if (entry == null) continue;
+                JSONObject data = entry.optJSONObject("data");
+                if (data == null) continue;
+                Holder h = new Holder();
+                h.json = data.toString();
+                h.updatedAt = entry.optLong("updatedAt", System.currentTimeMillis());
+                h.linked = false;
+                HOLDERS.put(key, h);
+            }
+        } catch (Throwable ignored) {
+            // Corrupt state file is non-fatal.
+        }
+    }
+
+    private static IBinder.DeathRecipient createRecipient(String key, IBinder expectedBinder) {
+        if (expectedBinder == null) return null;
+        return new IBinder.DeathRecipient() {
+            @Override
+            public void binderDied() {
+                synchronized (LOCK) {
+                    Holder h = HOLDERS.get(key);
+                    if (h != null && h.binder == expectedBinder) {
+                        h.linked = false;
+                        persistAsyncLocked();
+                    }
+                }
+            }
+        };
+    }
+
+    private static void unlinkQuietly(Holder h) {
+        if (h.binder != null && h.recipient != null && h.linked) {
+            try {
+                h.binder.unlinkToDeath(h.recipient, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+        h.linked = false;
+    }
+
+    private static boolean isAllowedCallerUid(int uid, boolean snapshot) {
+        if (uid == Process.myUid() || uid == Process.SYSTEM_UID) return true;
+        if (snapshot && (uid == 0 || uid == 2000)) return true;
+        Context ctx = appContextRef;
+        if (ctx != null) {
+            try {
+                PackageManager pm = ctx.getPackageManager();
+                for (String pkg : LAUNCHER_PACKAGES) {
+                    ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+                    if (info != null && info.uid == uid) return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static Bundle errorBundle(String msg) {
+        Bundle b = new Bundle();
+        b.putBoolean("ok", false);
+        b.putString("error", msg);
+        return b;
+    }
+
+    private static void persistAsyncLocked() {
+        final ExecutorService exec = diskExecutor;
+        final File target = stateFile;
+        if (exec == null || target == null) return;
+        JSONObject root = new JSONObject();
+        JSONObject recs = new JSONObject();
+        try {
+            root.put("savedAt", System.currentTimeMillis());
+            for (Map.Entry<String, Holder> e : HOLDERS.entrySet()) {
+                JSONObject entry = new JSONObject();
+                entry.put("updatedAt", e.getValue().updatedAt);
+                entry.put("data", new JSONObject(e.getValue().json));
+                recs.put(e.getKey(), entry);
+            }
+            root.put("records", recs);
+        } catch (JSONException e) {
+            return;
+        }
+        final byte[] payload = root.toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            exec.execute(() -> {
+                AtomicFile atomicFile = new AtomicFile(target);
+                FileOutputStream out = null;
+                try {
+                    out = atomicFile.startWrite();
+                    out.write(payload);
+                    out.flush();
+                    atomicFile.finishWrite(out);
+                } catch (Throwable t) {
+                    if (out != null) {
+                        try { atomicFile.failWrite(out); } catch (Throwable ignored) {}
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+}

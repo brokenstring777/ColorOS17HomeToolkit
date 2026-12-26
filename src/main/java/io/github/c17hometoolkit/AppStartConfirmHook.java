@@ -1,5 +1,6 @@
 package io.github.c17hometoolkit;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -48,9 +49,8 @@ final class AppStartConfirmHook {
             "com.android.launcher",   // ColorOS / 原生 Launcher3 衍生
             "com.oppo.launcher",
             "com.android.launcher3"));
-    /** 诊断日志上限，避免刷爆 LSPosed 日志。 */
+    /** Diagnostic logging cap; runtime failures are reported to HookInstall instead. */
     private static final int MAX_LOG_LINES = 60;
-    private static final AtomicBoolean installed = new AtomicBoolean();
     private static final AtomicBoolean diagnosticDone = new AtomicBoolean();
     private static final Set<String> logged = new HashSet<>();
     private static final Object homeLock = new Object();
@@ -61,42 +61,65 @@ final class AppStartConfirmHook {
     private AppStartConfirmHook() {}
 
     static void install(ClassLoader loader) {
-        if (!installed.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            Class<?> manager = XposedHelpers.findClass(MANAGER_CLASS, loader);
-            AtomicBoolean failed = new AtomicBoolean();
-            XposedBridge.hookAllMethods(manager, MANAGER_METHOD, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (failed.get() || param.hasThrowable() || param.getResult() == null) {
-                        return; // 原生"不需要确认"，或方法本身出错：都不介入
-                    }
-                    try {
-                        Object[] args = param.args;
-                        String callerPkg = callerPackage(args);
-                        String recordPkg = recordPackage(args.length > 0 ? args[0] : null);
-                        String homePkg = homePackage();
-                        boolean fromHome = matchesHome(callerPkg, homePkg)
-                                || matchesHome(recordPkg, homePkg);
-                        if (fromHome) {
-                            param.setResult(null);
-                        }
-                        logOnce(callerPkg + " / " + recordPkg + " -> " + calleePackage(args)
-                                + " home=" + homePkg
-                                + (fromHome ? " => confirm skipped" : " => confirm kept"));
-                        diagnoseOnce(args);
-                    } catch (Throwable error) {
-                        reportFailure(failed, error);
-                    }
+        Class<?> manager = XposedHelpers.findClass(MANAGER_CLASS, loader);
+        Method target = null;
+        StringBuilder seenShapes = new StringBuilder();
+        for (Method method : manager.getDeclaredMethods()) {
+            if (!MANAGER_METHOD.equals(method.getName())) continue;
+            String[] names = typeNames(method.getParameterTypes());
+            if (seenShapes.length() > 0) seenShapes.append(" | ");
+            seenShapes.append(names.length).append(" params");
+            if (AppStartConfirmPolicy.isSupportedSignature(names)) {
+                if (target != null) {
+                    throw new IllegalStateException("multiple matching overloads of " + MANAGER_METHOD);
                 }
-            });
-            HookSettings.log(TAG + "installed " + MANAGER_CLASS + "#" + MANAGER_METHOD + " hook");
-        } catch (Throwable error) {
-            HookSettings.log(TAG + "failed to install app-start-confirm hook");
-            HookSettings.log(error);
+                target = method;
+            }
         }
+        if (target == null) {
+            throw new IllegalStateException("no supported 9-param overload of " + MANAGER_METHOD
+                    + "; found=" + seenShapes);
+        }
+        target.setAccessible(true);
+        final Method hooked = target;
+        AtomicBoolean failed = new AtomicBoolean();
+        HookInstall.track(XposedBridge.hookMethod(hooked, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (failed.get() || param.hasThrowable() || param.getResult() == null) {
+                    return; // Native "no confirmation" or method error: do not intervene.
+                }
+                try {
+                    Object[] args = param.args;
+                    if (args == null || args.length != AppStartConfirmPolicy.EXPECTED_ARG_COUNT) return;
+                    String callerPkg = callerPackage(args);
+                    String recordPkg = recordPackage(args[0]);
+                    String homePkg = homePackage();
+                    boolean fromHome = matchesHome(callerPkg, homePkg)
+                            || matchesHome(recordPkg, homePkg);
+                    if (fromHome) {
+                        param.setResult(null);
+                    }
+                    logOnce("caller=" + callerPkg + " record=" + recordPkg
+                            + " -> " + calleePackage(args)
+                            + " home=" + (homePkg == null ? "unresolved" : homePkg)
+                            + (fromHome ? " => confirm skipped" : " => confirm kept"));
+                    diagnoseOnce(args);
+                } catch (Throwable error) {
+                    HookInstall.noteRuntimeError("sys_app_start_confirm", failed, error);
+                }
+            }
+        }));
+        HookSettings.log(TAG + "installed exact " + MANAGER_CLASS + "#" + MANAGER_METHOD
+                + " 9-param overload hook: " + hooked);
+    }
+
+    private static String[] typeNames(Class<?>[] types) {
+        String[] names = new String[types.length];
+        for (int i = 0; i < types.length; i++) {
+            names[i] = types[i] == null ? "" : types[i].getName();
+        }
+        return names;
     }
 
     /** 调用方包名：优先 args[5]（原生 callerPackage），其次 ActivityRecord 反射。 */
@@ -196,7 +219,7 @@ final class AppStartConfirmHook {
         return (homePkg != null && homePkg.equals(pkg)) || LAUNCHER_PACKAGES.contains(pkg);
     }
 
-    /** 运行时解析默认 HOME 包名：优先 getHomeActivities，其次 resolveActivity。 */
+    /** 运行时解析默认 HOME 包名：优先 getHomeActivities，其次 resolveActivity；解析失败不缓存，允许下次重试。 */
     private static String homePackage() {
         String cached = resolvedHome;
         if (cached != null) {
@@ -207,11 +230,11 @@ final class AppStartConfirmHook {
                 return resolvedHome;
             }
             String found = resolveHomeFromSystemContext();
-            if (found == null) {
-                found = "?";
+            if (found != null && looksLikePackage(found)) {
+                resolvedHome = found;
+                return found;
             }
-            resolvedHome = found;
-            return found;
+            return null;
         }
     }
 
@@ -289,19 +312,7 @@ final class AppStartConfirmHook {
 
     /** 形如 com.example.app 的包名，排除空串/随机字符串。 */
     private static boolean looksLikePackage(String value) {
-        if (value == null || value.length() < 3 || value.length() > 128) {
-            return false;
-        }
-        if (value.indexOf('.') <= 0 || value.indexOf(' ') >= 0 || value.indexOf('/') >= 0) {
-            return false;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                    || (c >= '0' && c <= '9') || c == '.' || c == '_';
-            if (!ok) return false;
-        }
-        return true;
+        return AppStartConfirmPolicy.looksLikePackage(value);
     }
 
     /** 同一结论只记一次，总量封顶。 */
@@ -313,12 +324,5 @@ final class AppStartConfirmHook {
             logCount++;
         }
         HookSettings.log(TAG + message);
-    }
-
-    private static void reportFailure(AtomicBoolean failed, Throwable error) {
-        if (failed.compareAndSet(false, true)) {
-            HookSettings.log(TAG + "hook body failed; leaving native behaviour untouched");
-            HookSettings.log(error);
-        }
     }
 }

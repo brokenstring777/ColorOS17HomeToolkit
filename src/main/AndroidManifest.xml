@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.c17hometoolkit"
-    android:versionCode="22"
-    android:versionName="1.8.3-c17.6.4">
+    android:versionCode="23"
+    android:versionName="1.8.4-c17.6.4">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
 
@@ -37,6 +37,10 @@
             android:authorities="io.github.c17hometoolkit.settings"
             android:exported="true"
             android:directBootAware="true" />
+
+        <receiver
+            android:name=".HealthReportReceiver"
+            android:exported="true" />
 
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="@string/module_description" />

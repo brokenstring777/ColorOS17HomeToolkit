@@ -20,7 +20,7 @@ final class PanoramaHomeHook {
     private PanoramaHomeHook() {}
 
     static void install(ClassLoader loader, LauncherSymbols symbols) {
-        if (!NiagaraCompatGate.matchesTargetRuntime()) return;
+        if (!NiagaraCompatGate.matchesTargetRuntime()) { HookInstall.inactive(NiagaraCompatGate.gateMismatchReason()); return; }
         try {
             Class<?> homeObserver = XposedHelpers.findClass(symbols.homeObserverClass, loader);
             Method refreshHome = homeObserver.getDeclaredMethod(symbols.homeObserverRefreshMethod);
@@ -29,13 +29,13 @@ final class PanoramaHomeHook {
                     ContentResolver.class, String.class, String.class);
             if (refreshHome.getReturnType() != void.class || Modifier.isStatic(refreshHome.getModifiers())
                     || currentHome.getReturnType() != ComponentName.class
-                    || !Modifier.isStatic(currentHome.getModifiers()) || putString.getReturnType() != boolean.class) return;
+                    || !Modifier.isStatic(currentHome.getModifiers()) || putString.getReturnType() != boolean.class) { HookInstall.fail("panorama signature mismatch"); return; }
             currentHome.setAccessible(true);
 
             ThreadLocal<Integer> depth = new ThreadLocal<>();
             AtomicBoolean failed = new AtomicBoolean();
             AtomicBoolean logged = new AtomicBoolean();
-            XposedBridge.hookMethod(putString, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(putString, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (failed.get() || !PanoramaHomePolicy.DOWNGRADE_KEY.equals(param.args[1])
@@ -50,10 +50,7 @@ final class PanoramaHomeHook {
                             param.setObjectExtra("panoramaForNiagara", Boolean.TRUE);
                         }
                     } catch (Throwable error) {
-                        if (failed.compareAndSet(false, true)) {
-                            HookSettings.log(TAG + "HOME probe failed; preserving OEM policy");
-                            HookSettings.log(error);
-                        }
+                        HookInstall.noteRuntimeError("l_panorama", failed, error);
                     }
                 }
 
@@ -64,8 +61,8 @@ final class PanoramaHomeHook {
                         HookSettings.log(TAG + "kept native Panorama enabled for Niagara");
                     }
                 }
-            });
-            XposedBridge.hookMethod(refreshHome, new XC_MethodHook() {
+            }));
+            HookInstall.track(XposedBridge.hookMethod(refreshHome, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     Integer previous = depth.get();
@@ -78,10 +75,9 @@ final class PanoramaHomeHook {
                     if (current == null || current == 1) depth.remove();
                     else depth.set(current - 1);
                 }
-            });
+            }));
         } catch (Throwable error) {
-            HookSettings.log(TAG + "OEM HOME refresh method unavailable; preserving OEM policy");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 }

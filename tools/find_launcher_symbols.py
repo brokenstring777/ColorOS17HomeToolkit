@@ -1347,27 +1347,52 @@ def resolve_all(idx: DexIndex) -> Report:
     return r
 
 
-def parse_java_table(java_path: str, version_label: str) -> Tuple[Dict[str, Optional[str]], Dict[str, bool]]:
-    """Extracts expected key->value mappings from LauncherSymbols.java for verification."""
+def parse_java_table(java_path: str, version_label: str) -> Tuple[Dict[str, Optional[str]], Dict[str, bool], bool]:
+    """Extracts expected key->value mappings from LauncherSymbols.java.
+
+    Returns (vals, bools, version_method_found). When generating a brand-new version
+    builder with --emit-java, build<ver> may not exist in the Java file yet: in that case
+    we fall back to baseBuilder alone and report version_method_found=False so --verify
+    does not treat missing table entries as mismatches against an unexisting table.
+    """
     text = open(java_path, encoding="utf-8").read()
     base_m = re.search(r"private static Builder baseBuilder\([^)]*\)\s*\{(.*?)\n\s*return b;\s*\}", text, re.S)
     fn_name = "build" + version_label.replace(".", "")
     ver_m = re.search(rf"private static LauncherSymbols {fn_name}\(\)\s*\{{(.*?)\n\s*return new LauncherSymbols\(b\);\s*\}}", text, re.S)
-    if not base_m or not ver_m:
-        raise ValueError(f"Could not locate baseBuilder / {fn_name} in {java_path}")
+    if not base_m:
+        raise ValueError(f"Could not locate baseBuilder in {java_path}")
     vals: Dict[str, Optional[str]] = {}
     bools: Dict[str, bool] = {}
-    for block in (base_m.group(1), ver_m.group(1)):
+    blocks = (base_m.group(1), ver_m.group(1)) if ver_m else (base_m.group(1),)
+    for block in blocks:
         for m in re.finditer(r'b\.(\w+)\s*=\s*"([^"]*)"\s*;', block):
             vals[m.group(1)] = m.group(2)
         for m in re.finditer(r'b\.(\w+)\s*=\s*null\s*;', block):
             vals[m.group(1)] = None
         for m in re.finditer(r'b\.(\w+)\s*=\s*(true|false)\s*;', block):
             bools[m.group(1)] = (m.group(2) == "true")
-    return vals, bools
+    return vals, bools, ver_m is not None
 
 
-def emit_java_builder(report: Report, version_label: str, version_code: str, base_vals: Dict[str, Optional[str]]) -> str:
+def parse_declared_symbol_fields(java_path: str) -> List[str]:
+    """All non-static `final String` symbol fields declared on LauncherSymbols (excluding versionLabel)."""
+    text = open(java_path, encoding="utf-8").read()
+    main_part = text.split("private static final class Builder")[0]
+    fields = set(re.findall(r"^\s*final String (\w+);", main_part, re.M))
+    fields.discard("versionLabel")
+    return sorted(fields)
+
+
+def emit_java_builder(report: Report, version_label: str, version_code: str,
+                      base_vals: Dict[str, Optional[str]],
+                      declared_fields: Optional[List[str]] = None) -> str:
+    """Emit a self-contained version builder.
+
+    Every probed symbol is written explicitly, including null, so it never silently
+    inherits a stale value from baseBuilder. Fields declared on LauncherSymbols but not
+    covered by the offline probes are also explicitly nulled (with a comment) so optional
+    capabilities never turn on via an inherited token from another launcher build.
+    """
     fn = "build" + version_label.replace(".", "")
     const_name = "V" + version_label.replace(".", "_")
     lines = [
@@ -1375,13 +1400,18 @@ def emit_java_builder(report: Report, version_label: str, version_code: str, bas
         f"    private static LauncherSymbols {fn}() {{",
         f'        Builder b = baseBuilder({const_name}, "{version_label}");',
     ]
+    emitted = set()
     for k in sorted(report.symbols):
         val = report.symbols[k]
-        if k in base_vals and base_vals[k] == val:
-            continue
         if val is None:
-            continue
-        lines.append(f'        b.{k} = "{val}";')
+            lines.append(f"        b.{k} = null;")
+        else:
+            lines.append(f'        b.{k} = "{val}";')
+        emitted.add(k)
+    if declared_fields:
+        for k in sorted(set(declared_fields) - emitted):
+            lines.append(f"        b.{k} = null; // unprobed by script; explicit null (no baseBuilder inheritance)")
+            emitted.add(k)
     for k in sorted(report.bools):
         lines.append(f"        b.{k} = {'true' if report.bools[k] else 'false'};")
     lines.append("        return new LauncherSymbols(b);")
@@ -1427,6 +1457,9 @@ def main() -> int:
         for k, v in sorted(report.candidates.items()):
             print(f"  {k} -> {v}")
 
+    java_path_for_fields = args.verify if args.verify else None
+    declared_fields = parse_declared_symbol_fields(java_path_for_fields) if java_path_for_fields else []
+
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump({
@@ -1435,35 +1468,67 @@ def main() -> int:
                 "status": report.status,
                 "notes": report.notes,
                 "candidates": report.candidates,
+                "declared_symbol_fields": declared_fields,
+                "unprobed_declared_fields": sorted(set(declared_fields) - set(report.symbols)),
             }, fh, indent=2, ensure_ascii=False)
         print(f"Wrote JSON report to {args.json}")
 
     if args.emit_java:
         base_vals = parse_base_table(args.verify) if args.verify else {}
-        print("\n" + emit_java_builder(report, args.version, args.version_code, base_vals))
+        print("\n" + emit_java_builder(report, args.version, args.version_code, base_vals, declared_fields))
 
     if args.verify:
-        expected_vals, expected_bools = parse_java_table(args.verify, args.version)
+        expected_vals, expected_bools, table_found = parse_java_table(args.verify, args.version)
+        if not table_found:
+            print(f"\nVerify note: build method for {args.version} not present in Java table yet; "
+                  "only reporting probe output vs baseBuilder without failing on unwritten fields.")
+            return 0 if not bad else 1
         mismatches = []
-        checked = 0
+        unverified_non_null = []
+        unprobed_null = []
+        string_checked = 0
+        null_pairs = 0
+        bool_checked = 0
         for k, exp in sorted(expected_vals.items()):
             if k not in report.symbols:
                 if exp is not None:
                     mismatches.append((k, exp, "<not probed>"))
                 continue
             got = report.symbols[k]
-            checked += 1
+            string_checked += 1
             if got != exp:
                 mismatches.append((k, exp, got))
+            elif got is None:
+                null_pairs += 1
         for k, exp in sorted(expected_bools.items()):
             if k in report.bools:
-                checked += 1
+                bool_checked += 1
                 if report.bools[k] != exp:
                     mismatches.append((k, exp, report.bools[k]))
-        print(f"\nVerify against {args.version}: checked={checked}, mismatches={len(mismatches)}")
+        for k in declared_fields:
+            if k in report.symbols:
+                continue
+            # Java default for an unassigned Builder String field is null; table value is None either way.
+            table_val = expected_vals.get(k)
+            if table_val is None:
+                unprobed_null.append(k)
+            else:
+                unverified_non_null.append((k, table_val))
+        print(f"\nVerify against {args.version}: "
+              f"string_probed={string_checked} (null_pairs={null_pairs}), "
+              f"bools_checked={bool_checked}, "
+              f"unprobed_null={len(unprobed_null)}, "
+              f"unverified_non_null={len(unverified_non_null)}, "
+              f"mismatches={len(mismatches)}")
+        if unprobed_null:
+            print("  Unprobed fields (null in both Java table and probe set; not verified by script):")
+            for k in unprobed_null:
+                print(f"    {k}")
         for k, exp, got in mismatches:
             print(f"  [MISMATCH] {k}: table={exp!r} vs probed={got!r}")
-        if mismatches or bad:
+        for k, val in unverified_non_null:
+            print(f"  [UNVERIFIED_NON_NULL] {k}: Java table sets '{val}' but script has no probe for this field")
+        if mismatches or unverified_non_null or bad:
             return 1
     elif bad:
         return 1

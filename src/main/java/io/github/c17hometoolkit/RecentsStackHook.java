@@ -19,15 +19,15 @@ final class RecentsStackHook {
     private RecentsStackHook() {}
 
     static void install(Context context, ClassLoader loader, LauncherSymbols symbols) {
-        if (!NiagaraCompatGate.matchesTargetRuntime()) return;
+        if (!NiagaraCompatGate.matchesTargetRuntime()) { HookInstall.inactive(NiagaraCompatGate.gateMismatchReason()); return; }
         try {
             // Stack capability check (e.g., wq7.c on 17.5.5, ot7.c on 17.6.4), not the global default-home check.
             // The vendor style reader and fallback effect engine use this capability separately.
             Class<?> config = XposedHelpers.findClass(symbols.stackConfigClass, loader);
             Method capability = config.getDeclaredMethod(symbols.stackCapabilityMethod);
-            if (capability.getReturnType() != boolean.class || !Modifier.isStatic(capability.getModifiers())) return;
+            if (capability.getReturnType() != boolean.class || !Modifier.isStatic(capability.getModifiers())) { HookInstall.fail("stackCapabilityMethod shape mismatch"); return; }
             AtomicBoolean logged = new AtomicBoolean();
-            XposedBridge.hookMethod(capability, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(capability, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!Boolean.FALSE.equals(param.getResult()) || param.hasThrowable()) return;
@@ -43,11 +43,10 @@ final class RecentsStackHook {
                         if (logged.compareAndSet(false, true)) HookSettings.log(e);
                     }
                 }
-            });
+            }));
             HookSettings.log(TAG + "hook installed");
         } catch (Throwable error) {
-            HookSettings.log(TAG + "hook skipped");
-            HookSettings.log(error);
+            HookInstall.fail(error);
         }
     }
 }

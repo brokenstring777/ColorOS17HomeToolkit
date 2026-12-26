@@ -29,7 +29,7 @@ final class RecentsThumbnailHook {
     private RecentsThumbnailHook() {}
 
     static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
-        if (!NiagaraCompatGate.matchesTargetRuntime()) return;
+        if (!NiagaraCompatGate.matchesTargetRuntime()) { HookInstall.inactive(NiagaraCompatGate.gateMismatchReason()); return; }
         try {
             Class<?> thumb = XposedHelpers.findClass("com.android.quickstep.views.OplusTaskThumbnailViewImpl", loader);
             Class<?> fallback = XposedHelpers.findClass("com.android.quickstep.RecentsActivity", loader);
@@ -53,7 +53,7 @@ final class RecentsThumbnailHook {
             Map<Object, Boolean> savedSkipFloatDraw = Collections.synchronizedMap(new WeakHashMap<>());
             ThreadLocal<ActiveCall> active = new ThreadLocal<>();
             AtomicBoolean failed = new AtomicBoolean(), logged = new AtomicBoolean();
-            XposedBridge.hookMethod(position, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(position, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     ActiveCall call = active.get();
                     if (p.hasThrowable() || call == null || p.thisObject != call.helper || failed.get()) return;
@@ -89,12 +89,12 @@ final class RecentsThumbnailHook {
                         if (logged.compareAndSet(false, true))
                             HookSettings.log("C17HomeToolkit: QQ fallback thumbnail cover crop applied (float-window draw bypassed)");
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_thumbnail", failed, e);
                     }
                 }
 
-            });
-            XposedBridge.hookMethod(thumb.getDeclaredMethod(symbols.thumbRefreshMethod), new XC_MethodHook() {
+            }));
+            HookInstall.track(XposedBridge.hookMethod(thumb.getDeclaredMethod(symbols.thumbRefreshMethod), new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     p.setObjectExtra("previousCall", active.get());
                     active.remove();
@@ -106,7 +106,7 @@ final class RecentsThumbnailHook {
                         if (NiagaraCompatGate.isNiagaraDefaultHome(app))
                             active.set(new ActiveCall(p.thisObject, helper.get(p.thisObject)));
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_thumbnail", failed, e);
                     }
                 }
 
@@ -118,11 +118,11 @@ final class RecentsThumbnailHook {
                     try {
                         applyFloatDrawBypass(skipFloatDraw, savedSkipFloatDraw, p.thisObject, false);
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_thumbnail", failed, e);
                     }
                 }
-            });
-        } catch (Throwable e) { HookSettings.log(e); }
+            }));
+        } catch (Throwable e) { HookInstall.fail(e); }
     }
 
     private static void applyFloatDrawBypass(Field skipFloatDraw, Map<Object, Boolean> saved,

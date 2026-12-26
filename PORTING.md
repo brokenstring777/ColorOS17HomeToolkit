@@ -30,13 +30,16 @@
 依赖：Python 3 + `androguard`（无需把 DexKit / Kotlin / `.so` 打进模块 APK）。
 
 ```powershell
-# 校验已有版本表（17.6.4 已实测：OK=125, OPTIONAL_NULL=1, ISSUES=0, mismatches=0）
+# 校验已有版本表（17.6.4 实测：OK=141, OPTIONAL_NULL=1, ISSUES=0, mismatches=0；另有 10 个未探测字段在表中均为 null）
 python tools\find_launcher_symbols.py `
   --apk path\to\OplusLauncher.apk `
   --verify src\main\java\io\github\c17hometoolkit\LauncherSymbols.java `
   --version 17.6.4
 
 # 为新版本生成 LauncherSymbols builder 候选代码与 JSON 报告
+# 生成的 builder 对所有探测到的符号显式赋值（含 null），未探测的声明字段也显式写 null，
+# 不会从 baseBuilder 静默继承上一版混淆 token。--verify 会单独列出 unprobed_null 字段，
+# 若某个未探测字段在 Java 表里被手工填了非 null 值（unverified_non_null），verify 会以退出码 1 失败提醒人工核实。
 python tools\find_launcher_symbols.py `
   --apk path\to\new_OplusLauncher.apk `
   --verify src\main\java\io\github\c17hometoolkit\LauncherSymbols.java `

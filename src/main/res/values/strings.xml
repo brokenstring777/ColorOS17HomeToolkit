@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ColorOS 17 Home Toolkit</string>
-    <string name="module_description">适配 ColorOS 17 (OplusLauncher 17.5.5) 第三方桌面（如 Niagara）的小窗/分屏手势、横屏小窗无缝过渡及 Niagara 无障碍保活</string>
-    <string name="settings_subtitle">为 OplusLauncher 17.5.5（PJZ110 / ColorOS 17）提供第三方桌面兼容修复。修复项默认启用，无需逐项配置。</string>
+    <string name="module_description">适配 ColorOS 17（OplusLauncher 17.5.5 / 17.6.4）第三方桌面（如 Niagara）的小窗/分屏手势、横屏过渡、默认桌面保持与 Niagara 无障碍保活</string>
+    <string name="settings_subtitle">为 ColorOS 17 第三方桌面提供兼容修复（OplusLauncher 17.5.5 / 17.6.4 符号表逐组自校验）。修复项默认启用，无需逐项配置。</string>
     <string name="module_status_title">模块状态</string>
     <string name="module_detected">已安装</string>
     <string name="module_launcher_missing">未发现系统桌面</string>
     <string name="module_summary">已检测到 %1$s %2$s（%3$s）。</string>
     <string name="module_summary_missing">未检测到 com.android.launcher 或 com.oppo.launcher。样式切换与桌面重载需要系统桌面。</string>
-    <string name="module_version_mismatch">检测到的系统桌面版本为 %1$s（%2$s），与已验证的 17.5.5（170050005）不同。功能可能受版本差异影响，请通过诊断信息反馈。</string>
+    <string name="module_version_mismatch">检测到的系统桌面版本为 %1$s（%2$s），不在已验证的 17.5.5（170050005）/ 17.6.4（170060004）内。各修复组会按结构自校验决定是否安装，请查看下方 Hook 健康自检确认每组状态。</string>
     <string name="lsposed_notice">已安装不等于已生效。请在 LSPosed 中启用本模块，勾选「系统桌面」和「系统框架 (android)」，然后重启手机；框架侧功能需要重启后才能加载。</string>
     <string name="recents_title">最近任务样式</string>
     <string name="recents_current">当前设置：%1$s</string>
@@ -38,7 +38,7 @@
     <string name="always_on_skip_buttons">跳过三键导航 Home 动画</string>
     <string name="logs_title">记录模块日志</string>
     <string name="logs_summary">开启后以 C17HomeToolkit 标签写入 LSPosed 日志，便于排查问题；关闭可减少日志噪音。切换即时生效，无需重启。</string>
-    <string name="logs_summary_off">当前不写入日志。排查问题时请重新开启，并在 LSPosed 日志中筛选 C17HomeToolkit 标签。</string>
+    <string name="logs_summary_off">已关闭普通运行日志；安装失败、回滚与运行异常（C17HomeToolkit[ERR]）仍会持续写入 LSPosed 日志以便定位问题。</string>
     <string name="logs_state_on">已开启</string>
     <string name="logs_state_off">已关闭</string>
     <string name="version_line">模块版本 %1$s</string>
@@ -47,5 +47,10 @@
     <string name="diagnostics_copied">诊断信息已复制到剪贴板</string>
     <string name="diagnostics_failed">剪贴板不可用</string>
     <string name="no_browser">没有可打开链接的应用</string>
+    <string name="health_title">Hook 健康自检</string>
+    <string name="health_refresh">刷新</string>
+    <string name="health_symbol_format">桌面 %1$s (%2$s) · 符号表 %3$s · 字符串符号非空 %4$d/%5$d · 功能分组自校验通过 %6$d/%7$d（非空覆盖率≠运行时匹配率，运行匹配以分组自校验为准）</string>
+    <string name="health_loading">正在读取各进程 Hook 安装上报…</string>
+    <string name="health_scope_hint">说明：作用域中的「系统框架 (android)」在 LSPosed 2.x 数据库中记录为 system，属正常现象。框架侧分组的安装与变更需重启手机后生效；桌面侧分组在桌面进程重启后生效。</string>
     <string name="core_fix_note">常驻修复：返回桌面图层 setShow() 补齐、导航切换重建手势保留、桌面内 Home 动画修复。</string>
 </resources>

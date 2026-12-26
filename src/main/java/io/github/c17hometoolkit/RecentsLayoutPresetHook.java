@@ -22,7 +22,7 @@ final class RecentsLayoutPresetHook {
     private RecentsLayoutPresetHook() {}
 
     static void install(Context app, ClassLoader loader, LauncherSymbols symbols) {
-        if (!NiagaraCompatGate.matchesTargetRuntime()) return;
+        if (!NiagaraCompatGate.matchesTargetRuntime()) { HookInstall.inactive(NiagaraCompatGate.gateMismatchReason()); return; }
         try {
             Class<?> fallback = XposedHelpers.findClass(
                     "com.android.quickstep.fallback.FallbackRecentsView", loader);
@@ -78,6 +78,7 @@ final class RecentsLayoutPresetHook {
                             || !Modifier.isStatic(v2EnabledMethod.getModifiers())))
                     || stackedSettingMethod.getReturnType() != boolean.class
                     || !Modifier.isStatic(stackedSettingMethod.getModifiers())) {
+                HookInstall.fail("layout preset signature mismatch");
                 return;
             }
 
@@ -95,7 +96,7 @@ final class RecentsLayoutPresetHook {
             Object stateHome = stateHomeField.get(null);
             Object stackPreset = stackPresetField.get(null);
             Object idleRuntime = idleRuntimeField.get(null);
-            if (stateDefault == null || stateHome == null || stackPreset == null || idleRuntime == null) return;
+            if (stateDefault == null || stateHome == null || stackPreset == null || idleRuntime == null) { HookInstall.defer("LauncherState/preset static enum field still null"); return; }
 
             AtomicBoolean failed = new AtomicBoolean();
             AtomicBoolean logged = new AtomicBoolean();
@@ -133,27 +134,27 @@ final class RecentsLayoutPresetHook {
                         HookSettings.log(TAG + "restored STACK preset on FallbackRecentsView");
                     }
                 } catch (Throwable e) {
-                    if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                    HookInstall.noteRuntimeError("l_layout_preset", failed, e);
                 }
             };
 
-            XposedBridge.hookMethod(onTransitionComplete, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(onTransitionComplete, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     Object finalState = p.args[0];
                     boolean eligible = finalState == stateDefault || finalState == stateHome;
                     restorer.run(p.thisObject, eligible);
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(onGestureEnd, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(onGestureEnd, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     restorer.run(p.thisObject, true);
                 }
-            });
+            }));
 
-            XposedBridge.hookMethod(controllerSetState, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(controllerSetState, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     if (failed.get()) return;
@@ -164,15 +165,14 @@ final class RecentsLayoutPresetHook {
                         Object rv = controllerView.get(p.thisObject);
                         restorer.run(rv, true);
                     } catch (Throwable e) {
-                        if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                        HookInstall.noteRuntimeError("l_layout_preset", failed, e);
                     }
                 }
-            });
+            }));
 
             HookSettings.log(TAG + "hook installed");
         } catch (Throwable e) {
-            HookSettings.log(TAG + "hook skipped");
-            HookSettings.log(e);
+            HookInstall.fail(e);
         }
     }
 

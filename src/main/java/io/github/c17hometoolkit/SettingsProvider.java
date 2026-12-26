@@ -9,11 +9,15 @@ import android.os.Bundle;
 public final class SettingsProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
+        HealthProvider.setContext(getContext());
         return true;
     }
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        if (method != null && method.startsWith("health_")) {
+            return HealthProvider.handleCall(getContext(), method);
+        }
         if (!"read".equals(method)) {
             throw new UnsupportedOperationException("Read only");
         }

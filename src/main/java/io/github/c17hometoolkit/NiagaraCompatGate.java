@@ -13,6 +13,13 @@ final class NiagaraCompatGate {
         return NiagaraCompatPolicy.matchesTargetRuntime(Build.MODEL, Build.VERSION.SDK_INT);
     }
 
+    /** Human-readable reason used when reporting an intentionally inactive group on health page. */
+    static String gateMismatchReason() {
+        return "runtime gate requires model=" + NiagaraCompatPolicy.TARGET_MODEL
+                + " sdk=" + NiagaraCompatPolicy.TARGET_SDK + ", current model=" + Build.MODEL
+                + " sdk=" + Build.VERSION.SDK_INT;
+    }
+
     static String readDefaultHomePackage(Context app) {
         String raw = Settings.Secure.getString(
                 app.getContentResolver(), NiagaraCompatPolicy.DEFAULT_HOME_KEY);

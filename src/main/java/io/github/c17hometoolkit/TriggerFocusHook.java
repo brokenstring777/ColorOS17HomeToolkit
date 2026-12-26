@@ -52,7 +52,7 @@ final class TriggerFocusHook {
             final WeakHashMap<Object, IdentityHashMap<View, Integer>> hidden = new WeakHashMap<>();
             final AtomicBoolean failed = new AtomicBoolean();
 
-            XposedBridge.hookMethod(listenerClass.getDeclaredMethod("onAnimationStart", android.animation.Animator.class),
+            HookInstall.track(XposedBridge.hookMethod(listenerClass.getDeclaredMethod("onAnimationStart", android.animation.Animator.class),
                     new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam p) {
                             if (failed.get()) return;
@@ -81,25 +81,24 @@ final class TriggerFocusHook {
                                 }
                                 if (!saved.isEmpty()) hidden.put(recents, saved);
                             } catch (Throwable e) {
-                                if (failed.compareAndSet(false, true)) HookSettings.log(e);
+                                HookInstall.noteRuntimeError("l_trigger_focus", failed, e);
                             }
                         }
-                    });
+                    }));
 
-            XposedBridge.hookMethod(panelReset, new XC_MethodHook() {
+            HookInstall.track(XposedBridge.hookMethod(panelReset, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     restoreAll(hidden);
                 }
-            });
-            XposedBridge.hookMethod(resetTriggerPanel, new XC_MethodHook() {
+            }));
+            HookInstall.track(XposedBridge.hookMethod(resetTriggerPanel, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     restoreAll(hidden);
                 }
-            });
+            }));
             HookSettings.log("C17HomeToolkit: trigger focus hook installed (hide non-running task views during target selection)");
         } catch (Throwable e) {
-            HookSettings.log("C17HomeToolkit: trigger focus hook unavailable");
-            HookSettings.log(e);
+            HookInstall.fail(e);
         }
     }
 

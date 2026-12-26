@@ -31,6 +31,7 @@ public final class SettingsActivity extends Activity {
     private static final long VERIFIED_LAUNCHER_VERSION = 170050005L;
     private static final long VERIFIED_LAUNCHER_VERSION_1764 = 170060004L;
     private static final Executor RECENTS_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Executor HEALTH_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private Button recentsStacked;
     private Button recentsTiled;
@@ -41,6 +42,18 @@ public final class SettingsActivity extends Activity {
     private ProgressBar recentsProgress;
     private TextView moduleBadge;
     private TextView moduleSummary;
+    private TextView healthSummary;
+    private TextView healthSymbolLine;
+    private LinearLayout healthGroups;
+    private volatile String lastHealthSnapshotJson = "";
+    private final android.os.Handler healthUiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable healthAutoRefresh = new Runnable() {
+        @Override
+        public void run() {
+            refreshHealth();
+            healthUiHandler.postDelayed(this, 4000L);
+        }
+    };
     private Switch logsSwitch;
     private TextView logsSummary;
     private boolean suppressLogsCallback;
@@ -69,6 +82,10 @@ public final class SettingsActivity extends Activity {
         recentsProgress = findViewById(R.id.recents_progress);
         moduleBadge = findViewById(R.id.module_badge);
         moduleSummary = findViewById(R.id.module_summary);
+        healthSummary = findViewById(R.id.health_summary);
+        healthSymbolLine = findViewById(R.id.health_symbol_line);
+        healthGroups = findViewById(R.id.health_groups);
+        findViewById(R.id.health_refresh).setOnClickListener(view -> refreshHealth());
         recentsStacked.setOnClickListener(view -> applyRecentsStyle(RecentsStyle.STACKED));
         recentsTiled.setOnClickListener(view -> applyRecentsStyle(RecentsStyle.TILED));
         findViewById(R.id.copy_diagnostics).setOnClickListener(view -> copyDiagnostics());
@@ -85,6 +102,8 @@ public final class SettingsActivity extends Activity {
 
         logsSwitch = findViewById(R.id.logs_switch);
         logsSummary = findViewById(R.id.logs_summary);
+        // Push persisted local switch state to Settings.Global via the live system_server relay on open.
+        ModuleSettings.pushLogsBroadcast(this, ModuleSettings.logsEnabled(this));
         logsSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (suppressLogsCallback) return;
             ModuleSettings.setLogsEnabled(this, checked);
@@ -92,6 +111,7 @@ public final class SettingsActivity extends Activity {
         });
         renderLogsState();
         updateModuleCard();
+        refreshHealth();
     }
 
     private void bindFixRow(int rowId, int textId) {
@@ -110,7 +130,16 @@ public final class SettingsActivity extends Activity {
         super.onResume();
         renderLogsState();
         updateModuleCard();
+        refreshHealth();
         refreshRecentsStyle();
+        healthUiHandler.removeCallbacks(healthAutoRefresh);
+        healthUiHandler.postDelayed(healthAutoRefresh, 4000L);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        healthUiHandler.removeCallbacks(healthAutoRefresh);
     }
 
     private void renderLogsState() {
@@ -334,31 +363,227 @@ public final class SettingsActivity extends Activity {
     }
 
     private void copyDiagnostics() {
-        String style;
+        HEALTH_EXECUTOR.execute(() -> {
+            String freshHealth = fetchHealthSnapshotJson();
+            String finalSnapshot = freshHealth != null ? freshHealth : lastHealthSnapshotJson;
+            String style;
+            try {
+                style = Settings.Secure.getString(getContentResolver(), RecentsStyle.KEY);
+            } catch (SecurityException e) {
+                style = "unreadable";
+            }
+            PackageInfo launcher = findStockLauncher();
+            String launcherPackage = launcher != null ? launcher.packageName : "?";
+            String launcherScope = launcher != null ? launcherPackage : "com.android.launcher / com.oppo.launcher";
+            String report = "ColorOS 17 Home Toolkit " + moduleVersion()
+                    + "\ndevice=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT
+                    + " rom=" + Build.DISPLAY
+                    + "\nstockLauncher=" + launcherPackage
+                    + " versionName=" + (launcher == null || launcher.versionName == null ? "?" : launcher.versionName)
+                    + " versionCode=" + (launcher == null ? "?" : Long.toString(launcher.getLongVersionCode()))
+                    + "\ndefaultHome=" + readDefaultHomePackage()
+                    + "\nrecentsStyle=" + (style == null ? "default" : style)
+                    + "\nrecommendedLsposedScope=" + launcherScope + " + android (stored as 'system' in LSPosed 2.x)"
+                    + "\nhookHealthSnapshot=" + (finalSnapshot == null || finalSnapshot.isEmpty()
+                            ? "(unavailable: module UI process not enabled in LSPosed or providers not running)" : finalSnapshot);
+            runOnUiThread(() -> {
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                if (clipboard == null || isFinishing() || isDestroyed()) {
+                    Toast.makeText(this, R.string.diagnostics_failed, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                clipboard.setPrimaryClip(ClipData.newPlainText("C17HomeToolkit", report));
+                Toast.makeText(this, R.string.diagnostics_copied, Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private String fetchHealthSnapshotJson() {
         try {
-            style = Settings.Secure.getString(getContentResolver(), RecentsStyle.KEY);
-        } catch (SecurityException e) {
-            style = "unreadable";
+            android.os.Bundle res = getContentResolver().call(
+                    android.net.Uri.parse("content://" + HealthProvider.URI_AUTHORITY), HealthProvider.METHOD_SNAPSHOT, null, null);
+            if (res != null && res.getBoolean("ok", false)) {
+                String json = res.getString("snapshot");
+                if (json != null && !json.isEmpty()) {
+                    lastHealthSnapshotJson = json;
+                    return json;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Provider may not be running yet or package UID not allowed before module is enabled.
         }
-        PackageInfo launcher = findStockLauncher();
-        String launcherPackage = launcher != null ? launcher.packageName : "?";
-        String launcherScope = launcher != null ? launcherPackage : "com.android.launcher / com.oppo.launcher";
-        String report = "ColorOS 17 Home Toolkit " + moduleVersion()
-                + "\ndevice=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT
-                + " rom=" + Build.DISPLAY
-                + "\nstockLauncher=" + launcherPackage
-                + " versionName=" + (launcher == null || launcher.versionName == null ? "?" : launcher.versionName)
-                + " versionCode=" + (launcher == null ? "?" : Long.toString(launcher.getLongVersionCode()))
-                + "\ndefaultHome=" + readDefaultHomePackage()
-                + "\nrecentsStyle=" + (style == null ? "default" : style)
-                + "\nrecommendedLsposedScope=" + launcherScope + " + android";
-        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-        if (clipboard == null) {
-            Toast.makeText(this, R.string.diagnostics_failed, Toast.LENGTH_LONG).show();
-            return;
+        return null;
+    }
+
+    private void refreshHealth() {
+        HEALTH_EXECUTOR.execute(() -> {
+            final String json = fetchHealthSnapshotJson();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                renderHealth(json);
+            });
+        });
+    }
+
+    private void renderHealth(String jsonText) {
+        org.json.JSONObject launcherRecord = null;
+        org.json.JSONObject systemRecord = null;
+        try {
+            if (jsonText != null && !jsonText.isEmpty()) {
+                org.json.JSONArray records = new org.json.JSONObject(jsonText).optJSONArray("records");
+                if (records != null) {
+                    for (int i = 0; i < records.length(); i++) {
+                        org.json.JSONObject rec = records.optJSONObject(i);
+                        org.json.JSONObject data = rec == null ? null : rec.optJSONObject("data");
+                        if (data == null) continue;
+                        String role = data.optString("role", "");
+                        if ("launcher".equals(role) && (launcherRecord == null
+                                || rec.optLong("lastReportWallMs", 0) > launcherRecord.optLong("lastReportWallMs", 0))) {
+                            launcherRecord = rec;
+                        } else if ("system_server".equals(role) && (systemRecord == null
+                                || rec.optLong("lastReportWallMs", 0) > systemRecord.optLong("lastReportWallMs", 0))) {
+                            systemRecord = rec;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
         }
-        clipboard.setPrimaryClip(ClipData.newPlainText("C17HomeToolkit", report));
-        Toast.makeText(this, R.string.diagnostics_copied, Toast.LENGTH_SHORT).show();
+
+        String launcherSummary = summarizeHealthRecord("系统桌面", launcherRecord);
+        String systemSummary = summarizeHealthRecord("系统框架", systemRecord);
+        healthSummary.setText(launcherSummary + "\n" + systemSummary);
+
+        if (launcherRecord != null) {
+            org.json.JSONObject data = launcherRecord.optJSONObject("data");
+            org.json.JSONObject env = data != null ? data.optJSONObject("env") : null;
+            if (env != null) {
+                String versionName = env.optString("launcherVersionName", "?");
+                long versionCode = env.optLong("launcherVersionCode", 0L);
+                healthSymbolLine.setText(getString(R.string.health_symbol_format,
+                        versionName, versionCode, env.optString("symbolLabel", "unknown"),
+                        env.optInt("symbolNonEmpty", 0), env.optInt("symbolTotal", 0),
+                        countInstalledGroups(launcherRecord), countHookGroups(launcherRecord)));
+            } else {
+                healthSymbolLine.setText("");
+            }
+        } else {
+            healthSymbolLine.setText("");
+        }
+
+        healthGroups.removeAllViews();
+        if (launcherRecord != null) appendGroupHeader("桌面进程分组");
+        appendGroupsFromRecord(launcherRecord);
+        if (systemRecord != null) {
+            appendGroupHeader("系统框架分组");
+            appendGroupsFromRecord(systemRecord);
+        }
+    }
+
+    private String summarizeHealthRecord(String label, org.json.JSONObject rec) {
+        if (rec == null) {
+            return HealthSummaryPolicy.summarizeProcess(label, false, false, null);
+        }
+        org.json.JSONObject data = rec.optJSONObject("data");
+        org.json.JSONArray groups = data == null ? null : data.optJSONArray("groups");
+        java.util.List<String> statuses = new java.util.ArrayList<>();
+        if (groups != null) {
+            for (int i = 0; i < groups.length(); i++) {
+                org.json.JSONObject g = groups.optJSONObject(i);
+                if (g != null) statuses.add(g.optString("status", ""));
+            }
+        }
+        boolean alive = rec.optBoolean("alive", false);
+        return HealthSummaryPolicy.summarizeProcess(label, true, alive, statuses);
+    }
+
+    private int countHookGroups(org.json.JSONObject rec) {
+        org.json.JSONObject data = rec.optJSONObject("data");
+        org.json.JSONArray groups = data == null ? null : data.optJSONArray("groups");
+        if (groups == null) return 0;
+        int n = 0;
+        for (int i = 0; i < groups.length(); i++) {
+            org.json.JSONObject g = groups.optJSONObject(i);
+            if (g != null && !"l_entry_triggers".equals(g.optString("id", ""))) n++;
+        }
+        return n;
+    }
+
+    private int countInstalledGroups(org.json.JSONObject rec) {
+        org.json.JSONObject data = rec.optJSONObject("data");
+        org.json.JSONArray groups = data == null ? null : data.optJSONArray("groups");
+        if (groups == null) return 0;
+        int n = 0;
+        for (int i = 0; i < groups.length(); i++) {
+            org.json.JSONObject g = groups.optJSONObject(i);
+            if (g != null && !"l_entry_triggers".equals(g.optString("id", ""))
+                    && InstallStatusPolicy.INSTALLED.equals(g.optString("status", ""))) n++;
+        }
+        return n;
+    }
+
+    private void appendGroupHeader(String title) {
+        TextView header = new TextView(this);
+        header.setText(title);
+        header.setTextSize(13f);
+        header.setTextColor(getColor(R.color.c17_text_primary));
+        header.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, dp(4));
+        header.setLayoutParams(lp);
+        healthGroups.addView(header);
+    }
+
+    private void appendGroupsFromRecord(org.json.JSONObject rec) {
+        org.json.JSONObject data = rec.optJSONObject("data");
+        org.json.JSONArray groups = data == null ? null : data.optJSONArray("groups");
+        if (groups == null || groups.length() == 0) return;
+        for (int i = 0; i < groups.length(); i++) {
+            org.json.JSONObject g = groups.optJSONObject(i);
+            if (g == null) continue;
+            String id = g.optString("id", "?");
+            String label = g.optString("label", id);
+            String status = g.optString("status", "");
+            String zh = InstallStatusPolicy.statusLabelZh(status);
+            int level = HealthSummaryPolicy.levelForStatus(status);
+            int color = getColor(level == HealthSummaryPolicy.LEVEL_OK ? R.color.c17_success
+                    : level == HealthSummaryPolicy.LEVEL_WARN ? R.color.c17_warning
+                    : level == HealthSummaryPolicy.LEVEL_ERROR ? R.color.c17_error
+                    : R.color.c17_text_secondary);
+
+            TextView row = new TextView(this);
+            row.setText("[" + zh + "] " + label + " (" + g.optInt("hooks", 0) + " hooks, "
+                    + g.optInt("attempts", 0) + "次)");
+            row.setTextSize(12.5f);
+            row.setTextColor(color);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.setMargins(0, dp(3), 0, 0);
+            row.setLayoutParams(rowLp);
+            healthGroups.addView(row);
+
+            String detail = g.optString("detail", "");
+            int runtimeErrors = g.optInt("runtimeErrors", 0);
+            if ((detail != null && !detail.isEmpty() && !detail.startsWith("hooks="))
+                    || runtimeErrors > 0) {
+                TextView detailView = new TextView(this);
+                detailView.setText(detail + (runtimeErrors > 0 ? " | 运行期异常累计 " + runtimeErrors + " 次" : ""));
+                detailView.setTextSize(11f);
+                detailView.setTextColor(getColor(R.color.c17_text_secondary));
+                detailView.setMaxLines(3);
+                detailView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                dLp.setMargins(0, dp(1), 0, dp(3));
+                detailView.setLayoutParams(dLp);
+                healthGroups.addView(detailView);
+            }
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private void openSource() {

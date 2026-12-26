@@ -1,0 +1,292 @@
+package io.github.c17hometoolkit;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.Process;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Per-process health aggregator. Collects install group results, symbol table metadata and
+ * runtime error counts, then reports them asynchronously to HealthProvider in the module app.
+ * A static Binder token is passed on each report so HealthProvider can use linkToDeath
+ * instead of polling /proc to know when this hooked process dies.
+ */
+final class HealthTracker {
+    private static final IBinderHolder ALIVE_HOLDER = new IBinderHolder();
+    private static final AtomicInteger SEQ = new AtomicInteger();
+    private static final AtomicBoolean REPORT_SCHEDULED = new AtomicBoolean();
+    private static final ExecutorService REPORT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "C17HealthReport");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final AtomicBoolean HEARTBEAT_STARTED = new AtomicBoolean();
+
+    private static final Map<String, GroupRecord> GROUPS = new ConcurrentHashMap<>();
+    private static final Map<String, AtomicInteger> RUNTIME_ERRORS = new ConcurrentHashMap<>();
+    private static final Map<String, String> LAST_RUNTIME_ERROR = new ConcurrentHashMap<>();
+
+    private static volatile Context appContext;
+    private static volatile String role = "unknown";
+    private static volatile String processName = "";
+    private static volatile String launcherVersionName = "?";
+    private static volatile long launcherVersionCode = 0L;
+    private static volatile String symbolLabel = "unknown";
+    private static volatile boolean symbolKnown = false;
+    private static volatile boolean symbolComplete = false;
+    private static volatile int symbolNonEmpty = 0;
+    private static volatile int symbolTotal = 0;
+    private static volatile long lastReportFailureLogMs = 0L;
+
+    private static final class IBinderHolder {
+        final android.os.IBinder binder = new Binder();
+    }
+
+    private static final class GroupRecord {
+        final String id;
+        final String label;
+        final String status;
+        final int hooks;
+        final int attempts;
+        final String detail;
+        final long updatedAt;
+        final int seq;
+
+        GroupRecord(String id, String label, String status, int hooks, int attempts, String detail, int seq) {
+            this.id = id;
+            this.label = label;
+            this.status = status;
+            this.hooks = hooks;
+            this.attempts = attempts;
+            this.detail = detail == null ? "" : detail;
+            this.updatedAt = System.currentTimeMillis();
+            this.seq = seq;
+        }
+    }
+
+    private HealthTracker() {}
+
+    static void attachContext(Context context, String roleName) {
+        if (context != null) {
+            Context app = context.getApplicationContext();
+            appContext = app != null ? app : context;
+        }
+        if (roleName != null) role = roleName;
+        if ("system_server".equals(role)) {
+            processName = "system_server";
+        } else if (processName.isEmpty() || processName.startsWith("pid-")) {
+            String p = resolveProcessName();
+            if (p != null && !p.startsWith("pid-")) processName = p;
+            else if (processName.isEmpty()) processName = p != null ? p : ("pid-" + Process.myPid());
+        }
+        startHeartbeat();
+    }
+
+    private static void startHeartbeat() {
+        if (!HEARTBEAT_STARTED.compareAndSet(false, true)) return;
+        ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "C17HealthHeartbeat");
+            t.setDaemon(true);
+            return t;
+        });
+        exec.scheduleWithFixedDelay(() -> {
+            try {
+                sendReportNow();
+            } catch (Throwable ignored) {
+            }
+        }, 3L, 10L, TimeUnit.SECONDS);
+    }
+
+    private static void sendReportNow() {
+        Context appCtx = appContext;
+        if (appCtx == null) return;
+        String json = toJsonObject().toString();
+        android.content.Intent intent = new android.content.Intent(HealthReportReceiver.ACTION_REPORT);
+        intent.setComponent(new android.content.ComponentName(
+                "io.github.c17hometoolkit", "io.github.c17hometoolkit.HealthReportReceiver"));
+        intent.putExtra("processName", processName);
+        intent.putExtra("json", json);
+        Bundle aliveExtras = new Bundle();
+        aliveExtras.putBinder("alive", ALIVE_HOLDER.binder);
+        intent.putExtras(aliveExtras);
+        appCtx.sendBroadcast(intent);
+    }
+
+    static void configureLauncher(Context app, long versionCode, String versionName, LauncherSymbols symbols) {
+        attachContext(app, "launcher");
+        launcherVersionCode = versionCode;
+        if (versionName != null) launcherVersionName = versionName;
+        if (symbols != null) {
+            symbolLabel = symbols.versionLabel + (LauncherSymbols.isKnownVersion(symbols.versionCode) ? " (已验证)" : " (兜底未验证)");
+            symbolKnown = LauncherSymbols.isKnownVersion(symbols.versionCode);
+            symbolComplete = symbols.isComplete();
+            countSymbolStrings(symbols);
+        }
+    }
+
+    static void configureSystemServer(Context context) {
+        attachContext(context, "system_server");
+        updateLauncherPackageInfo(context);
+    }
+
+    static void updateLauncherPackageInfo(Context context) {
+        if (context == null) return;
+        try {
+            PackageInfo pi = context.getPackageManager().getPackageInfo("com.android.launcher", 0);
+            launcherVersionName = pi.versionName == null ? "?" : pi.versionName;
+            launcherVersionCode = pi.getLongVersionCode();
+        } catch (Throwable ignored) {
+            // Launcher package info may not be ready yet; keep previous values.
+        }
+    }
+
+    private static void countSymbolStrings(LauncherSymbols symbols) {
+        int total = 0;
+        int nonEmpty = 0;
+        try {
+            for (Field f : LauncherSymbols.class.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || f.getType() != String.class
+                        || "versionLabel".equals(f.getName())) continue;
+                total++;
+                Object v = f.get(symbols);
+                if (v instanceof String && !((String) v).isEmpty()) nonEmpty++;
+            }
+        } catch (Throwable ignored) {
+        }
+        symbolTotal = total;
+        symbolNonEmpty = nonEmpty;
+    }
+
+    private static String resolveProcessName() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object value = at.getDeclaredMethod("currentProcessName").invoke(null);
+            if (value != null && !value.toString().isEmpty()) return value.toString();
+        } catch (Throwable ignored) {
+        }
+        return "pid-" + Process.myPid();
+    }
+
+    static String statusOf(String groupId) {
+        GroupRecord r = GROUPS.get(groupId);
+        return r == null ? InstallStatusPolicy.NOT_STARTED : r.status;
+    }
+
+    static int attemptsOf(String groupId) {
+        GroupRecord r = GROUPS.get(groupId);
+        return r == null ? 0 : r.attempts;
+    }
+
+    static void recordGroup(String groupId, String label, String status, int hooks, int attempts,
+                            String detail, boolean report) {
+        GROUPS.compute(groupId, (k, old) -> new GroupRecord(
+                k, label, status, hooks, attempts, detail, old == null ? SEQ.getAndIncrement() : old.seq));
+        if (report) reportAsync();
+    }
+
+    static void noteRuntimeError(String groupId, int errorCount, boolean tripped, Throwable error) {
+        RUNTIME_ERRORS.computeIfAbsent(groupId, k -> new AtomicInteger()).set(errorCount);
+        if (error != null) {
+            LAST_RUNTIME_ERROR.put(groupId, InstallStatusPolicy.sanitizeDetail(String.valueOf(error)));
+        }
+        if (tripped) {
+            GroupRecord old = GROUPS.get(groupId);
+            if (old != null) {
+                String label = old.label;
+                recordGroup(groupId, label, InstallStatusPolicy.DEGRADED, old.hooks, old.attempts,
+                        "运行期异常熔断(累计" + errorCount + "次): "
+                                + (LAST_RUNTIME_ERROR.get(groupId) != null ? LAST_RUNTIME_ERROR.get(groupId) : ""), true);
+                return;
+            }
+        }
+        reportAsync();
+    }
+
+    static boolean hasUnsettledGroups() {
+        for (GroupRecord r : GROUPS.values()) {
+            if (!InstallStatusPolicy.isSettled(r.status)) return true;
+        }
+        return false;
+    }
+
+    static JSONObject toJsonObject() {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("role", role);
+            root.put("processName", processName.isEmpty() ? ("pid-" + Process.myPid()) : processName);
+            root.put("pid", Process.myPid());
+            root.put("reportedAt", System.currentTimeMillis());
+
+            JSONObject env = new JSONObject();
+            env.put("launcherVersionName", launcherVersionName);
+            env.put("launcherVersionCode", launcherVersionCode);
+            env.put("symbolLabel", symbolLabel);
+            env.put("symbolKnown", symbolKnown);
+            env.put("symbolComplete", symbolComplete);
+            env.put("symbolNonEmpty", symbolNonEmpty);
+            env.put("symbolTotal", symbolTotal);
+            root.put("env", env);
+
+            List<GroupRecord> sorted = new ArrayList<>(GROUPS.values());
+            sorted.sort(Comparator.comparingInt(r -> r.seq));
+            JSONArray arr = new JSONArray();
+            for (GroupRecord r : sorted) {
+                JSONObject item = new JSONObject();
+                item.put("id", r.id);
+                item.put("label", r.label);
+                item.put("status", r.status);
+                item.put("hooks", r.hooks);
+                item.put("attempts", r.attempts);
+                item.put("detail", r.detail);
+                item.put("updatedAt", r.updatedAt);
+                AtomicInteger rc = RUNTIME_ERRORS.get(r.id);
+                item.put("runtimeErrors", rc == null ? 0 : rc.get());
+                arr.put(item);
+            }
+            root.put("groups", arr);
+            return root;
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        }
+    }
+
+    static void reportAsync() {
+        Context ctx = appContext;
+        if (ctx == null) return;
+        if (!REPORT_SCHEDULED.compareAndSet(false, true)) return;
+        REPORT_EXECUTOR.execute(() -> {
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException ignored) {
+            }
+            REPORT_SCHEDULED.set(false);
+            try {
+                sendReportNow();
+            } catch (Throwable error) {
+                long now = System.currentTimeMillis();
+                if (now - lastReportFailureLogMs > 60_000L) {
+                    lastReportFailureLogMs = now;
+                    HookSettings.logError("C17HomeToolkit[health] report to HealthProvider failed (next retry on change): " + error);
+                }
+            }
+        });
+    }
+}
