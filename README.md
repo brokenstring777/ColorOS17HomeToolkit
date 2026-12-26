@@ -115,7 +115,8 @@
 ```text
 src/main/
 ├── AndroidManifest.xml
-├── assets/xposed_init
+├── resources/META-INF/xposed/
+│   ├── java_init.list / module.prop / scope.list  # libxposed API 102 入口、最低/目标 API 与作用域声明
 ├── java/io/github/c17hometoolkit/
 │   ├── ColorOS17HomeToolkitHook.java      # 入口、版本校验与桌面侧核心手势/动画 Hook
 │   ├── NiagaraCompatGate.java          # PJZ110 (API 37) + Niagara 统一门控与默认桌面读取
@@ -141,13 +142,15 @@ src/main/
 
 ## 本地构建
 
-本工程无需 Gradle，仅依赖 JDK 11+、Android SDK（`android-35.jar` 及 `build-tools` 中的 `aapt`/`d8`/`zipalign`/`apksigner`）与 `xposed-api-82.jar`：
+本工程无需 Gradle，仅依赖 JDK 11+、Android SDK（`android-35.jar` 及 `build-tools` 中的 `aapt`/`d8`/`zipalign`/`apksigner`）与 libxposed API 102（模块运行时需 LSPosed 支持 API 102）：
 
 ```bash
-# 方式 1：使用 Android SDK 环境变量 + libs/xposed-api-82.jar
+# 方式 1：使用 Android SDK 环境变量 + libs/libxposed-api-102.jar（由官方 AAR 提取 classes.jar）
 export ANDROID_HOME=/path/to/android-sdk
 mkdir -p libs
-curl -fsSL "https://maven.aliyun.com/repository/public/de/robv/android/xposed/api/82/api-82.jar" -o libs/xposed-api-82.jar
+curl -fsSL "https://repo1.maven.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar" -o libs/api-102.0.0.aar
+echo "423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479d0  libs/api-102.0.0.aar" | sha256sum -c -
+python3 -c "import zipfile,shutil; z=zipfile.ZipFile('libs/api-102.0.0.aar'); z.extract('classes.jar','libs'); shutil.move('libs/classes.jar','libs/libxposed-api-102.jar')"
 chmod +x build.sh
 ./build.sh
 

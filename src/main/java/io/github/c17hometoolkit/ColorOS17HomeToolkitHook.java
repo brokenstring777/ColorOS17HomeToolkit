@@ -20,6 +20,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.Interpolator;
 
+import io.github.libxposed.api.XposedModule;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
@@ -29,11 +31,6 @@ import java.lang.reflect.Modifier;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * ColorOS 17 (OplusLauncher 17.5.5 / versionCode 170050005) third-party launcher fix:
@@ -44,7 +41,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * 5) Fix three-button Home-to-Home simulated exit animation (+ optional skip button animation).
  * 6) Optional skip gesture Home completion animation (strictly guarded against active trigger-panel selection).
  */
-public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
+public final class ColorOS17HomeToolkitHook extends XposedModule {
     private static final String TAG = "C17HomeToolkit: ";
     /** Bumped whenever the hook set changes; appears in every install log line. */
     private static final String API_TAG = "v1.6 ";
@@ -85,42 +82,50 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
     }
 
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam pkg) {
-        if ("android".equals(pkg.packageName)) {
-            SystemServerHook.install(pkg.classLoader);
+    public void onModuleLoaded(ModuleLoadedParam param) {
+        XposedBridge.init(this);
+    }
+
+    @Override
+    public void onSystemServerStarting(SystemServerStartingParam param) {
+        XposedBridge.init(this);
+        SystemServerHook.install(param.getClassLoader());
+    }
+
+    @Override
+    public void onPackageReady(PackageReadyParam param) {
+        XposedBridge.init(this);
+        String packageName = param.getPackageName();
+        if ("android".equals(packageName)) return;
+        String processName = param.getApplicationInfo() != null ? param.getApplicationInfo().processName : null;
+        if (!isTargetPackage(packageName) || !packageName.equals(processName)) {
             return;
         }
-        if (!isTargetPackage(pkg.packageName) || !pkg.packageName.equals(pkg.processName)) {
-            return;
-        }
-        activePackage = pkg.packageName;
+        activePackage = packageName;
+        final ClassLoader loader = param.getClassLoader();
         int entryHooks = 0;
 
         /*
-         * Entry point note: `handleLoadPackage` runs after Application.attach has already
-         * happened, so an attach hook registered here never fires and the launcher-side patches
-         * silently did not install. `Instrumentation.callApplicationOnCreate(Application)` is
-         * called by the framework right after the Application is attached, in every app process,
-         * and it is public API (hidden-api flag SDK,TEST-API), so it is a reliable trigger.
-         * The attach hook stays as a fallback for builds that call it later.
+         * onPackageReady runs once AppComponentFactory has instantiated the classloader and before
+         * Application instantiation; Application.attach, callApplicationOnCreate and the launcher's
+         * own Application.onCreate triggers all remain valid entry points with this classloader.
          */
         XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                installLauncherHooks((Application) param.thisObject, pkg.classLoader);
+                installLauncherHooks((Application) param.thisObject, loader);
             }
         });
         entryHooks++;
         try {
-            Class<?> instrumentation = XposedHelpers.findClass("android.app.Instrumentation",
-                    pkg.classLoader);
+            Class<?> instrumentation = XposedHelpers.findClass("android.app.Instrumentation", loader);
             XposedHelpers.findAndHookMethod(instrumentation, "callApplicationOnCreate",
                     Application.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             Object app = param.args[0];
                             if (app instanceof Application) {
-                                installLauncherHooks((Application) app, pkg.classLoader);
+                                installLauncherHooks((Application) app, loader);
                             }
                         }
                     });
@@ -128,20 +133,15 @@ public final class ColorOS17HomeToolkitHook implements IXposedHookLoadPackage {
         } catch (Throwable error) {
             HookSettings.logError(TAG + "callApplicationOnCreate hook unavailable; relying on attach", error);
         }
-        /*
-         * The launcher's own Application is the reliable trigger on this ROM: it belongs to the
-         * launcher's APK (not the boot classpath), so the hook is accepted in the app process,
-         * and onCreate runs after the Application is fully attached.
-         */
         try {
             Class<?> launcherApplication = XposedHelpers.findClass(
-                    "com.android.common.LauncherApplication", pkg.classLoader);
+                    "com.android.common.LauncherApplication", loader);
             XposedHelpers.findAndHookMethod(launcherApplication, "onCreate", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     Object app = param.thisObject;
                     if (app instanceof Application) {
-                        installLauncherHooks((Application) app, pkg.classLoader);
+                        installLauncherHooks((Application) app, loader);
                     }
                 }
             });

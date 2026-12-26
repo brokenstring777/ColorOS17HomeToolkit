@@ -25,11 +25,13 @@ jobs:
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Download & verify Xposed API 82
+      - name: Download & verify libxposed API 102.0.0 AAR
         run: |
           mkdir -p libs
-          curl -fsSL "https://maven.aliyun.com/repository/public/de/robv/android/xposed/api/82/api-82.jar" -o libs/xposed-api-82.jar
-          echo "f48c635f1c7469fdec0e00ad2ea0b7a6b2f5b55065784a35b7ca3a84615e8e25  libs/xposed-api-82.jar" | sha256sum -c -
+          curl -fsSL "https://repo1.maven.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar" -o libs/api-102.0.0.aar \
+            || curl -fsSL "https://maven.aliyun.com/repository/public/io/github/libxposed/api/102.0.0/api-102.0.0.aar" -o libs/api-102.0.0.aar
+          echo "423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479d0  libs/api-102.0.0.aar" | sha256sum -c -
+          python3 -c "import zipfile,shutil; z=zipfile.ZipFile('libs/api-102.0.0.aar'); z.extract('classes.jar','libs'); shutil.move('libs/classes.jar','libs/libxposed-api-102.jar')"
 
       - name: Run unit tests
         run: |

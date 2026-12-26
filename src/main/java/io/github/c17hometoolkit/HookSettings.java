@@ -13,7 +13,6 @@ import android.provider.Settings;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
-import de.robv.android.xposed.XposedBridge;
 
 final class HookSettings {
     private static volatile Bundle snapshot = defaults();

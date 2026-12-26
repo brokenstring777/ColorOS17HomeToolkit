@@ -16,6 +16,7 @@
         android:allowBackup="false"
         android:icon="@drawable/ic_home"
         android:hasCode="true"
+        android:description="@string/module_description"
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true">
 
@@ -41,10 +42,5 @@
         <receiver
             android:name=".HealthReportReceiver"
             android:exported="true" />
-
-        <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="@string/module_description" />
-        <meta-data android:name="xposedminversion" android:value="82" />
-        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
     </application>
 </manifest>

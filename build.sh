@@ -49,12 +49,12 @@ if [ -z "${AAPT_ANDROID_JAR:-}" ]; then
 fi
 
 if [ -z "${XPOSED_JAR:-}" ]; then
-  if [ -f "$LIBS_DIR/xposed-api-82.jar" ]; then
-    XPOSED_JAR="$LIBS_DIR/xposed-api-82.jar"
-  elif [ -f "$LIBS_DIR/api-82.jar" ]; then
-    XPOSED_JAR="$LIBS_DIR/api-82.jar"
+  if [ -f "$LIBS_DIR/libxposed-api-102.jar" ]; then
+    XPOSED_JAR="$LIBS_DIR/libxposed-api-102.jar"
+  elif [ -f "$LIBS_DIR/api-102.jar" ]; then
+    XPOSED_JAR="$LIBS_DIR/api-102.jar"
   else
-    echo "Error: xposed-api-82.jar not found. Set XPOSED_JAR or place it in $LIBS_DIR." >&2
+    echo "Error: libxposed-api-102.jar not found. Set XPOSED_JAR or place extracted classes.jar from api-102.0.0.aar in $LIBS_DIR." >&2
     exit 1
   fi
 fi
@@ -80,11 +80,15 @@ rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex"
 
 echo "[1/6] aapt package..."
+AAPT_ASSET_ARGS=()
+if [ -d "$PROJ/src/main/assets" ]; then
+  AAPT_ASSET_ARGS=(-A "$PROJ/src/main/assets")
+fi
 "$AAPT" package -f -m \
   -J "$BUILD/gen" \
   -M "$PROJ/src/main/AndroidManifest.xml" \
   -S "$PROJ/src/main/res" \
-  -A "$PROJ/src/main/assets" \
+  "${AAPT_ASSET_ARGS[@]}" \
   -I "$AAPT_ANDROID_JAR" \
   -F "$BUILD/unaligned.apk"
 
@@ -117,8 +121,15 @@ else
     "${CLASS_FILES[@]}"
 fi
 
-echo "[4/6] Add classes.dex to APK..."
+echo "[4/6] Add classes.dex and META-INF/xposed metadata to APK..."
 (cd "$BUILD/dex" && "$AAPT" add "$BUILD/unaligned.apk" classes.dex)
+mkdir -p "$BUILD/xpmeta/META-INF/xposed"
+cp "$PROJ/src/main/resources/META-INF/xposed/java_init.list" \
+   "$PROJ/src/main/resources/META-INF/xposed/module.prop" \
+   "$PROJ/src/main/resources/META-INF/xposed/scope.list" \
+   "$BUILD/xpmeta/META-INF/xposed/"
+(cd "$BUILD/xpmeta" && "$AAPT" add "$BUILD/unaligned.apk" \
+  META-INF/xposed/java_init.list META-INF/xposed/module.prop META-INF/xposed/scope.list)
 
 echo "[5/6] zipalign..."
 "$ZIPALIGN" -f -p 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
