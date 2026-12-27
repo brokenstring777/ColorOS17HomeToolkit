@@ -32,6 +32,9 @@ final class GncBridgePolicy {
     /** Lead time before D0 duration to send the single official finish_callback (250-12=238ms). */
     static final long FINISH_SEND_LEAD_MS = 12L;
     static final long TIMEOUT_MARGIN_MS = 150L;
+    /** Grace window waiting for launcher reply before enabling smooth fade-out on no-reply gestures. */
+    static final long NO_REPLY_FADE_GRACE_MS = 60L;
+    static final long ALPHA_ENVELOPE_MAX_ELAPSED_MS = 600L;
 
     static final class Decision {
         final boolean flushPrevious;
@@ -84,6 +87,28 @@ final class GncBridgePolicy {
             return stockStiffness;
         }
         return stockStiffness * STIFFNESS_BOOST;
+    }
+
+    /** Validates a launcher-supplied icon RectF in screen pixel coordinates before spring retargeting. */
+    static boolean isValidIconRect(float left, float top, float right, float bottom, int screenW, int screenH) {
+        if (!Float.isFinite(left) || !Float.isFinite(top)
+                || !Float.isFinite(right) || !Float.isFinite(bottom)) {
+            return false;
+        }
+        float w = right - left;
+        float h = bottom - top;
+        if (w <= 1f || h <= 1f) return false;
+        if (screenW > 0 && screenH > 0) {
+            if (right <= 0f || bottom <= 0f || left >= screenW || top >= screenH) return false;
+            if (w > screenW || h > screenH) return false;
+        }
+        return true;
+    }
+
+    /** True when output alpha envelope should run: immediately once icon target accepted, or after grace on no-reply. */
+    static boolean shouldApplyAlphaEnvelope(boolean hasAcceptedTarget, long elapsedMs) {
+        if (elapsedMs < 0L || elapsedMs > ALPHA_ENVELOPE_MAX_ELAPSED_MS) return false;
+        return hasAcceptedTarget || elapsedMs >= NO_REPLY_FADE_GRACE_MS;
     }
 
     /**
@@ -154,6 +179,10 @@ final class GncBridgePolicy {
     void noteReply(boolean validCallback) {
         if (!active || callbackSent || !validCallback) return;
         replyReady = true;
+    }
+
+    boolean isReplyReady() {
+        return replyReady;
     }
 
     /** Marks callback as sent by the caller (finish window or chain flush); idempotent. */

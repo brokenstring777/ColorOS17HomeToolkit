@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ColorOS17HomeToolkitHook extends XposedModule {
     private static final String TAG = "C17HomeToolkit: ";
     /** Bumped whenever the hook set changes; appears in every install log line. */
-    private static final String API_TAG = "v1.6 ";
+    private static final String API_TAG = "v1.8.5 ";
     /** Stock OplusLauncher package names across ColorOS builds. */
     private static final String[] TARGET_PACKAGES = {DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT};
     private static final String PANEL_TAG = "c17_injected_multi_trigger_panel";
@@ -191,8 +191,8 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                     () -> PanoramaHomeHook.install(loader, symbols));
             HookInstall.runGroup("l_home_card", "上滑手势桌面卡片目标判定", 3,
                     () -> RecentsHomeCardHook.install(app, loader, symbols));
-            HookInstall.runGroup("l_thumbnail", "第三方桌面缩略图显示抑制", 2,
-                    () -> RecentsThumbnailHook.install(app, loader, symbols));
+            HookInstall.runGroup("l_thumbnail", "浮窗最近任务缩略图适配", 2,
+                    () -> RecentsThumbnailHook.install(app, loader, symbols, activeVersionCode));
             HookInstall.runGroup("l_task_scale", "任务窗口缩放比例修正", 4,
                     () -> RecentsTaskScaleHook.install(app, loader, symbols));
             HookInstall.runGroup("l_landscape_fix", "横屏手势闪烁与方向锁定修正", 4,
@@ -489,6 +489,11 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                     try {
                         Object props = param.args[0];
                         if (GncFinishBridge.isGncSessionActiveFor(param.thisObject)) {
+                            Runnable stale;
+                            synchronized (pendingShow) {
+                                stale = pendingShow.remove(param.thisObject);
+                            }
+                            if (stale != null) mainHandler.removeCallbacks(stale);
                             GncFinishBridge.noteHomeLeash(param.thisObject, props, show);
                             show.invoke(props);
                             return;
@@ -885,6 +890,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                             // GncFinishBridge retargets the running rect spring to Niagara's icon rect and sends
                             // finish_callback once; clearing skipHome keeps afterHookedMethod from finishing early.
                             param.setObjectExtra("skipHome", false);
+                            param.setObjectExtra("gncBridgeHome", Boolean.TRUE);
                             GncFinishBridge.onBeforeD0(param.thisObject, (Long) param.args[2]);
                             return;
                         }
@@ -896,6 +902,10 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
 
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (Boolean.TRUE.equals(param.getObjectExtra("gncBridgeHome"))) {
+                        GncFinishBridge.onAfterD0(param.thisObject, param.hasThrowable());
+                        return;
+                    }
                     if (param.hasThrowable() || !Boolean.TRUE.equals(param.getObjectExtra("skipHome"))) return;
                     try {
                         Object handler = param.thisObject;

@@ -27,9 +27,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
 public final class SettingsActivity extends Activity {
-    private static final String SOURCE_URL = "https://github.com/raj601822-debug/ColorOS17HomeToolkit";
-    private static final long VERIFIED_LAUNCHER_VERSION = 170050005L;
-    private static final long VERIFIED_LAUNCHER_VERSION_1764 = 170060004L;
+    private static final String SOURCE_URL = "https://github.com/brokenstring777/ColorOS17HomeToolkit";
     private static final Executor RECENTS_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Executor HEALTH_EXECUTOR = Executors.newSingleThreadExecutor();
 
@@ -85,7 +83,11 @@ public final class SettingsActivity extends Activity {
         healthSummary = findViewById(R.id.health_summary);
         healthSymbolLine = findViewById(R.id.health_symbol_line);
         healthGroups = findViewById(R.id.health_groups);
-        findViewById(R.id.health_refresh).setOnClickListener(view -> refreshHealth());
+        findViewById(R.id.health_refresh).setOnClickListener(view -> {
+            pingHookedProcesses();
+            refreshHealth();
+            healthUiHandler.postDelayed(this::refreshHealth, 350L);
+        });
         recentsStacked.setOnClickListener(view -> applyRecentsStyle(RecentsStyle.STACKED));
         recentsTiled.setOnClickListener(view -> applyRecentsStyle(RecentsStyle.TILED));
         findViewById(R.id.copy_diagnostics).setOnClickListener(view -> copyDiagnostics());
@@ -111,7 +113,9 @@ public final class SettingsActivity extends Activity {
         });
         renderLogsState();
         updateModuleCard();
+        pingHookedProcesses();
         refreshHealth();
+        healthUiHandler.postDelayed(this::refreshHealth, 350L);
     }
 
     private void bindFixRow(int rowId, int textId) {
@@ -130,9 +134,11 @@ public final class SettingsActivity extends Activity {
         super.onResume();
         renderLogsState();
         updateModuleCard();
+        pingHookedProcesses();
         refreshHealth();
         refreshRecentsStyle();
         healthUiHandler.removeCallbacks(healthAutoRefresh);
+        healthUiHandler.postDelayed(this::refreshHealth, 350L);
         healthUiHandler.postDelayed(healthAutoRefresh, 4000L);
     }
 
@@ -168,8 +174,7 @@ public final class SettingsActivity extends Activity {
         moduleSummary.setText(getString(R.string.module_summary, launcher.packageName,
                 versionName, launcher.getLongVersionCode()));
         long launcherCode = launcher.getLongVersionCode();
-        if (launcherCode != VERIFIED_LAUNCHER_VERSION
-                && launcherCode != VERIFIED_LAUNCHER_VERSION_1764) {
+        if (!LauncherSymbols.isKnownVersion(launcherCode)) {
             moduleSummary.append("\n\n" + getString(R.string.module_version_mismatch,
                     versionName, launcher.getLongVersionCode()));
         }
@@ -413,6 +418,17 @@ public final class SettingsActivity extends Activity {
             // Provider may not be running yet or package UID not allowed before module is enabled.
         }
         return null;
+    }
+
+    private void pingHookedProcesses() {
+        for (String pkg : new String[]{"android", DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT}) {
+            try {
+                Intent ping = new Intent(HealthTracker.ACTION_HEALTH_PING);
+                ping.setPackage(pkg);
+                sendBroadcast(ping);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void refreshHealth() {

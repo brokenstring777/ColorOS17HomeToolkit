@@ -1,8 +1,12 @@
 package io.github.c17hometoolkit;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 
@@ -18,8 +22,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -27,9 +29,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Per-process health aggregator. Collects install group results, symbol table metadata and
  * runtime error counts, then reports them asynchronously to HealthProvider in the module app.
  * A static Binder token is passed on each report so HealthProvider can use linkToDeath
- * instead of polling /proc to know when this hooked process dies.
+ * instead of periodic wakeups to know when this hooked process dies.
  */
 final class HealthTracker {
+    static final String ACTION_HEALTH_PING = "io.github.c17hometoolkit.action.HEALTH_PING";
+    private static final String MODULE_PACKAGE = "io.github.c17hometoolkit";
     private static final IBinderHolder ALIVE_HOLDER = new IBinderHolder();
     private static final AtomicInteger SEQ = new AtomicInteger();
     private static final AtomicBoolean REPORT_SCHEDULED = new AtomicBoolean();
@@ -38,7 +42,7 @@ final class HealthTracker {
         t.setDaemon(true);
         return t;
     });
-    private static final AtomicBoolean HEARTBEAT_STARTED = new AtomicBoolean();
+    private static final AtomicBoolean PING_RECEIVER_REGISTERED = new AtomicBoolean();
 
     private static final Map<String, GroupRecord> GROUPS = new ConcurrentHashMap<>();
     private static final Map<String, AtomicInteger> RUNTIME_ERRORS = new ConcurrentHashMap<>();
@@ -103,22 +107,40 @@ final class HealthTracker {
             if (p != null && !p.startsWith("pid-")) processName = p;
             else if (processName.isEmpty()) processName = p != null ? p : ("pid-" + Process.myPid());
         }
-        startHeartbeat();
+        if (appContext != null) {
+            registerPingReceiver(appContext);
+            reportAsync();
+        }
     }
 
-    private static void startHeartbeat() {
-        if (!HEARTBEAT_STARTED.compareAndSet(false, true)) return;
-        ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "C17HealthHeartbeat");
-            t.setDaemon(true);
-            return t;
-        });
-        exec.scheduleWithFixedDelay(() -> {
-            try {
-                sendReportNow();
-            } catch (Throwable ignored) {
+    /** Responds to explicit on-demand pings from SettingsActivity; zero idle background wakeups. */
+    private static void registerPingReceiver(Context ctx) {
+        if (!PING_RECEIVER_REGISTERED.compareAndSet(false, true)) return;
+        try {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent intent) {
+                    if (intent == null || !ACTION_HEALTH_PING.equals(intent.getAction())) return;
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        String fromPkg = getSentFromPackage();
+                        int fromUid = getSentFromUid();
+                        if (fromUid != Process.SYSTEM_UID && fromUid != 0 && fromUid != 2000
+                                && !MODULE_PACKAGE.equals(fromPkg)) {
+                            return;
+                        }
+                    }
+                    reportAsync();
+                }
+            };
+            IntentFilter filter = new IntentFilter(ACTION_HEALTH_PING);
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                ctx.registerReceiver(receiver, filter);
             }
-        }, 3L, 10L, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+            PING_RECEIVER_REGISTERED.set(false);
+        }
     }
 
     private static void sendReportNow() {

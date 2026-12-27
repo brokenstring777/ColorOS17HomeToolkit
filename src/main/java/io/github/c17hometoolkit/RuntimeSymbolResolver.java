@@ -95,7 +95,7 @@ final class RuntimeSymbolResolver {
 
                 // 2. Bounded pure-reflection probing for remaining failing keys.
                 if (!pending.isEmpty()) {
-                    SymbolProbePolicy.Budget budget = new SymbolProbePolicy.Budget(600, 1500L,
+                    SymbolProbePolicy.Budget budget = new SymbolProbePolicy.Budget(600, 600L,
                             new SymbolProbePolicy.Clock() {
                                 @Override public long nowMs() {
                                     return SystemClock.elapsedRealtime();
@@ -136,8 +136,12 @@ final class RuntimeSymbolResolver {
             }
         }
 
-        LauncherSymbols effective = overrides.isEmpty() ? base : base.withStringOverrides(overrides);
-        SymbolShapePolicy.CheckResult finalCheck = SymbolShapePolicy.checkTable(effective, loader);
+        boolean repaired = !overrides.isEmpty();
+        LauncherSymbols effective = repaired ? base.withStringOverrides(overrides) : base;
+        SymbolShapePolicy.CheckResult finalCheck = repaired
+                ? SymbolShapePolicy.checkTable(effective, loader)
+                : baseCheck;
+        Map<String, String> effectiveValues = repaired ? SymbolShapePolicy.valuesMap(effective) : baseValues;
         long totalMs = SystemClock.elapsedRealtime() - start;
 
         Map<String, String> sourceByKey = new LinkedHashMap<>();
@@ -147,7 +151,7 @@ final class RuntimeSymbolResolver {
             } else if (provenSource.containsKey(key)) {
                 sourceByKey.put(key, provenSource.get(key));
             } else {
-                String v = SymbolShapePolicy.valuesMap(effective).get(key);
+                String v = effectiveValues.get(key);
                 sourceByKey.put(key, (v == null || v.isEmpty())
                         ? SymbolProbePolicy.SOURCE_NULL : SymbolProbePolicy.SOURCE_BUILTIN);
             }
@@ -283,14 +287,28 @@ final class RuntimeSymbolResolver {
         return hex != null ? hex : "0000000000000000";
     }
 
+    /**
+     * Fast APK fingerprint (file size + mtime + first/last 64 KiB including ZIP EOCD) hashed with
+     * SHA-256. Runs in ~1ms on main thread instead of hashing the entire 50+ MB launcher APK.
+     */
     private static String sha256File(File f) {
-        InputStream in = null;
+        java.io.RandomAccessFile raf = null;
         try {
+            long len = f.length();
+            if (len <= 0L) return null;
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            in = new FileInputStream(f);
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            md.update((len + ":" + f.lastModified() + ":").getBytes(StandardCharsets.UTF_8));
+            raf = new java.io.RandomAccessFile(f, "r");
+            final int sample = 65536;
+            byte[] buf = new byte[sample];
+            int headRead = raf.read(buf, 0, (int) Math.min(len, sample));
+            if (headRead > 0) md.update(buf, 0, headRead);
+            if (len > sample) {
+                long tailPos = Math.max(headRead, len - sample);
+                raf.seek(tailPos);
+                int tailRead = raf.read(buf, 0, (int) Math.min(sample, len - tailPos));
+                if (tailRead > 0) md.update(buf, 0, tailRead);
+            }
             byte[] digest = md.digest();
             StringBuilder sb = new StringBuilder(digest.length * 2);
             for (byte b : digest) sb.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
@@ -298,7 +316,7 @@ final class RuntimeSymbolResolver {
         } catch (Throwable t) {
             return null;
         } finally {
-            try { if (in != null) in.close(); } catch (Throwable ignored) {}
+            try { if (raf != null) raf.close(); } catch (Throwable ignored) {}
         }
     }
 }

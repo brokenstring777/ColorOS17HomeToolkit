@@ -119,6 +119,14 @@ final class HookSettings {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     if (intent == null || !ModuleSettings.ACTION_LOGS_SYNC.equals(intent.getAction())) return;
+                    if (android.os.Build.VERSION.SDK_INT >= 34) {
+                        int fromUid = getSentFromUid();
+                        String fromPkg = getSentFromPackage();
+                        if (fromUid != android.os.Process.SYSTEM_UID && fromUid != 0 && fromUid != 2000
+                                && !"io.github.c17hometoolkit".equals(fromPkg)) {
+                            return;
+                        }
+                    }
                     if (!intent.hasExtra(ModuleSettings.LOGS)) return;
                     boolean enabled = intent.getBooleanExtra(ModuleSettings.LOGS, ModuleSettings.DEFAULT_LOGS);
                     long token = Binder.clearCallingIdentity();
@@ -233,27 +241,8 @@ final class HookSettings {
         return true;
     }
 
-    private static Boolean debugDeferOverride;
-
-    private static boolean debugDeferOverride() {
-        if (debugDeferOverride == null) {
-            boolean value = true;
-            Context ctx = context;
-            if (ctx != null) {
-                try {
-                    value = Settings.Global.getInt(
-                            ctx.getContentResolver(), "c17_debug_defer_home", 1) != 0;
-                } catch (Throwable ignored) {
-                    value = true;
-                }
-            }
-            debugDeferOverride = value;
-        }
-        return debugDeferOverride;
-    }
-
     static boolean deferHomeSurfaceForDebug() {
-        return debugDeferOverride();
+        return true;
     }
 
     static boolean keepDefaultHome() {

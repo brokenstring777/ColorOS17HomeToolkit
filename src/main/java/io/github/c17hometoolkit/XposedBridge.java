@@ -5,6 +5,7 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 import io.github.libxposed.api.XposedInterface;
@@ -18,6 +19,7 @@ import io.github.libxposed.api.XposedInterface;
  * being swallowed or causing a second invocation of the original method.
  */
 public final class XposedBridge {
+    private static final Object[] EMPTY_ARGS = new Object[0];
     private static volatile XposedInterface xi;
 
     private XposedBridge() {}
@@ -38,7 +40,8 @@ public final class XposedBridge {
                     XC_MethodHook.MethodHookParam p = new XC_MethodHook.MethodHookParam();
                     p.method = origin;
                     p.thisObject = chain.getThisObject();
-                    p.args = chain.getArgs().toArray(new Object[0]);
+                    List<Object> argList = chain.getArgs();
+                    p.args = (argList == null || argList.isEmpty()) ? EMPTY_ARGS : argList.toArray(EMPTY_ARGS);
 
                     try {
                         callback.beforeHookedMethod(p);

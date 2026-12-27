@@ -45,6 +45,7 @@ final class HealthProvider {
 
     private static final class Holder {
         String json;
+        String semanticJson;
         long updatedAt;
         IBinder binder;
         IBinder.DeathRecipient recipient;
@@ -52,6 +53,12 @@ final class HealthProvider {
     }
 
     private HealthProvider() {}
+
+    static boolean isAllowedBroadcastSender(Context context, int uid) {
+        if (uid < 0) return false;
+        setContext(context);
+        return isAllowedCallerUid(uid, false);
+    }
 
     static void setContext(Context context) {
         if (context == null) return;
@@ -115,16 +122,22 @@ final class HealthProvider {
         if ("system_server".equals(parsed.optString("role", ""))) {
             processKey = "system_server";
         }
-        storeReport(processKey, parsed.toString(), extras.getBinder("alive"));
+        String rawJson = parsed.toString();
+        parsed.remove("reportedAt");
+        String semanticJson = parsed.toString();
+        storeReport(processKey, rawJson, semanticJson, extras.getBinder("alive"));
     }
 
-    private static void storeReport(String processKey, String jsonText, IBinder binderToken) {
+    private static void storeReport(String processKey, String jsonText, String semanticJson, IBinder binderToken) {
         synchronized (LOCK) {
             Holder h = HOLDERS.get(processKey);
+            boolean isNew = false;
             if (h == null) {
                 h = new Holder();
                 HOLDERS.put(processKey, h);
+                isNew = true;
             }
+            boolean prevLinked = h.linked;
             if (h.binder != binderToken) {
                 unlinkQuietly(h);
                 h.binder = binderToken;
@@ -139,9 +152,13 @@ final class HealthProvider {
                     h.linked = false;
                 }
             }
+            boolean contentChanged = isNew || !semanticJson.equals(h.semanticJson) || prevLinked != h.linked;
             h.json = jsonText;
+            h.semanticJson = semanticJson;
             h.updatedAt = System.currentTimeMillis();
-            persistAsyncLocked();
+            if (contentChanged) {
+                persistAsyncLocked();
+            }
         }
     }
 

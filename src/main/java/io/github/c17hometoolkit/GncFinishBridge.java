@@ -48,7 +48,6 @@ final class GncFinishBridge {
     private static final String TAG = "C17HomeToolkit: ";
     private static final String GROUP_ID = "l_gnc_finish_bridge";
     private static final long HOME_SHOW_WINDOW_MS = 900L;
-    private static final long ALPHA_ENVELOPE_MAX_ELAPSED_MS = 600L;
 
     private static final Object LOCK = new Object();
     private static final GncBridgePolicy POLICY = new GncBridgePolicy();
@@ -57,10 +56,12 @@ final class GncFinishBridge {
     private static volatile boolean installed = false;
     private static volatile boolean runtimeReady = false;
     private static volatile boolean cachedThirdPartyHome = true;
-    private static volatile long homeRoleCheckedAtMs = 0L;
+    private static volatile long homeRoleCheckedAtMs = Long.MIN_VALUE;
 
     private static Context appContext;
     private static Handler mainHandler;
+    private static Field fallbackPendingHomeFactoryField;
+    private static Method isOtherDeskMethod;
     private static Field factoryTargetField;
     private static Field factoryMsgField;
     private static Field factorySentField;
@@ -115,6 +116,20 @@ final class GncFinishBridge {
         }
 
         Class<?> factoryCls = XposedHelpers.findClass(symbols.homeFactoryClass, loader);
+        Class<?> fallbackCls = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);
+        Field pendingFactoryField = fallbackCls.getDeclaredField(symbols.fallbackPendingHomeFactoryField);
+        pendingFactoryField.setAccessible(true);
+        Method otherDeskM = null;
+        try {
+            if (LauncherSymbols.isNonEmpty(symbols.homeObserverClass)
+                    && LauncherSymbols.isNonEmpty(symbols.homeObserverIsOtherDeskMethod)) {
+                Class<?> observerCls = XposedHelpers.findClass(symbols.homeObserverClass, loader);
+                Method m = XposedHelpers.findMethodExact(observerCls, symbols.homeObserverIsOtherDeskMethod);
+                if (Modifier.isStatic(m.getModifiers())) otherDeskM = m;
+            }
+        } catch (Throwable ignored) {
+            // Optional zero-IPC fast path; falls back to cached PackageManager check.
+        }
         Field targetField = factoryCls.getDeclaredField(GncBridgeSymbols.TARGET_RECT_FIELD);
         Field msgField = factoryCls.getDeclaredField(GncBridgeSymbols.CALLBACK_MSG_FIELD);
         Field sentField = factoryCls.getDeclaredField(GncBridgeSymbols.SENT_FLAG_FIELD);
@@ -219,6 +234,8 @@ final class GncFinishBridge {
 
         appContext = app.getApplicationContext();
         mainHandler = new Handler(Looper.getMainLooper());
+        fallbackPendingHomeFactoryField = pendingFactoryField;
+        isOtherDeskMethod = otherDeskM;
         factoryTargetField = targetField;
         factoryMsgField = msgField;
         factorySentField = sentField;
@@ -293,6 +310,42 @@ final class GncFinishBridge {
         }
     }
 
+    /** Called in Hook 6 D0 after: binds this gesture's exact ip3 from lp3.R3, or aborts on error. */
+    static void onAfterD0(Object handler, boolean hasThrowable) {
+        if (!bridgeInstalled()) return;
+        if (hasThrowable) {
+            abortCurrentGesture();
+            return;
+        }
+        if (handler == null || fallbackPendingHomeFactoryField == null) return;
+        try {
+            Object pendingFactory = fallbackPendingHomeFactoryField.get(handler);
+            if (pendingFactory == null) return;
+            synchronized (LOCK) {
+                if (currentHandlerRef.get() != handler) return;
+                if (currentFactoryRef.get() == null && POLICY.bindFactory(true)) {
+                    currentFactoryRef = new WeakReference<>(pendingFactory);
+                    lastBoundFactoryRef = new WeakReference<>(pendingFactory);
+                }
+            }
+        } catch (Throwable error) {
+            HookInstall.noteRuntimeError(GROUP_ID, runtimeFailed, error);
+        }
+    }
+
+    private static void abortCurrentGesture() {
+        synchronized (LOCK) {
+            POLICY.abortGesture();
+            sessionShowUntilMs = 0L;
+            acceptedTarget = null;
+            appliedTarget = null;
+            if (mainHandler != null) {
+                if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
+                if (finishSendRunnable != null) mainHandler.removeCallbacks(finishSendRunnable);
+            }
+        }
+    }
+
     static boolean isGncSessionActiveFor(Object handler) {
         if (!bridgeInstalled() || handler == null) return false;
         synchronized (LOCK) {
@@ -331,7 +384,13 @@ final class GncFinishBridge {
             if (!POLICY.isSessionActive(now)) return;
             Object targetFactory = currentFactoryRef.get();
             if (targetFactory == null) {
-                if (acceptThis == lastBoundFactoryRef.get() || !POLICY.bindFactory(true)) return;
+                // Fallback if accept arrives synchronously before D0 returns: verify via handler's R3 first.
+                Object r3Factory = readPendingFactoryQuiet(currentHandlerRef.get());
+                if (r3Factory != null) {
+                    if (acceptThis != r3Factory || !POLICY.bindFactory(true)) return;
+                } else {
+                    if (acceptThis == lastBoundFactoryRef.get() || !POLICY.bindFactory(true)) return;
+                }
                 targetFactory = acceptThis;
                 currentFactoryRef = new WeakReference<>(acceptThis);
                 lastBoundFactoryRef = new WeakReference<>(acceptThis);
@@ -342,18 +401,35 @@ final class GncFinishBridge {
             boolean valid = zObj instanceof Message && ((Message) zObj).replyTo != null;
             POLICY.noteReply(valid);
 
-            RectF pos = posFromBundle;
-            if (pos == null || pos.isEmpty()) {
-                Object wObj = factoryTargetField.get(acceptThis);
-                if (wObj instanceof RectF && !((RectF) wObj).isEmpty()) {
-                    pos = (RectF) wObj;
-                }
-            }
-            if (pos != null && !pos.isEmpty()) {
-                acceptedTarget = new RectF(pos);
-                HookSettings.log(TAG + "gnc_reply pos=" + pos.toShortString() + " t=" + (now - gestureStartMs));
+            // Trust only the launcher-supplied Bundle extra; do NOT fall back to ip3.w because
+            // ip3.m() pre-populates ip3.w with the bottom virtual slot before Niagara replies.
+            if (posFromBundle != null && isValidScreenIconRect(posFromBundle)) {
+                acceptedTarget = new RectF(posFromBundle);
+                HookSettings.log(TAG + "gnc_reply pos=" + posFromBundle.toShortString() + " t=" + (now - gestureStartMs));
             }
         }
+    }
+
+    private static Object readPendingFactoryQuiet(Object handler) {
+        Field f = fallbackPendingHomeFactoryField;
+        if (handler == null || f == null) return null;
+        try {
+            return f.get(handler);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isValidScreenIconRect(RectF r) {
+        int sw = 0;
+        int sh = 0;
+        Context ctx = appContext;
+        if (ctx != null && ctx.getResources() != null && ctx.getResources().getDisplayMetrics() != null) {
+            android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            sw = dm.widthPixels;
+            sh = dm.heightPixels;
+        }
+        return GncBridgePolicy.isValidIconRect(r.left, r.top, r.right, r.bottom, sw, sh);
     }
 
     /** Before each rect-spring update: apply one-time spring retarget + stiffness boost to icon pos. */
@@ -412,10 +488,10 @@ final class GncFinishBridge {
         long elapsed;
         Object expectedFactory;
         synchronized (LOCK) {
-            if (acceptedTarget == null || currentFactoryRef.get() == null) return;
             expectedFactory = currentFactoryRef.get();
+            if (expectedFactory == null) return;
             elapsed = SystemClock.uptimeMillis() - gestureStartMs;
-            if (elapsed < 0L || elapsed > ALPHA_ENVELOPE_MAX_ELAPSED_MS) return;
+            if (!GncBridgePolicy.shouldApplyAlphaEnvelope(acceptedTarget != null, elapsed)) return;
         }
         // Match this leash-write call to the bridged factory (cbClass instance among args).
         Object cbObj = null;
@@ -442,40 +518,48 @@ final class GncFinishBridge {
     }
 
     private static void runFinishSend(long taskSeq) {
-        Object factory = null;
-        boolean shouldSend = false;
-        synchronized (LOCK) {
-            if (!POLICY.isTimerCurrent(taskSeq)) return;
-            if (POLICY.isCallbackSent()) return;
-            factory = currentFactoryRef.get();
-            if (factory != null && POLICY.isSessionActive(SystemClock.uptimeMillis())) {
-                try {
-                    Object z = factoryMsgField.get(factory);
-                    if (z instanceof Message && ((Message) z).replyTo != null) {
-                        POLICY.markCallbackSent();
-                        shouldSend = true;
-                    }
-                } catch (IllegalAccessException ignored) {}
+        try {
+            Object factory = null;
+            boolean shouldSend = false;
+            synchronized (LOCK) {
+                if (!POLICY.isTimerCurrent(taskSeq)) return;
+                if (POLICY.isCallbackSent()) return;
+                factory = currentFactoryRef.get();
+                if (factory != null && POLICY.isSessionActive(SystemClock.uptimeMillis())) {
+                    try {
+                        Object z = factoryMsgField.get(factory);
+                        if (z instanceof Message && ((Message) z).replyTo != null) {
+                            POLICY.markCallbackSent();
+                            shouldSend = true;
+                        }
+                    } catch (IllegalAccessException ignored) {}
+                }
             }
-        }
-        if (shouldSend && factory != null) {
-            sendCallbackTo(factory, false, "finish_window");
+            if (shouldSend && factory != null) {
+                sendCallbackTo(factory, false, "finish_window");
+            }
+        } catch (Throwable error) {
+            HookInstall.noteRuntimeError(GROUP_ID, runtimeFailed, error);
         }
     }
 
     private static void runTimeout(long taskSeq) {
-        Object handler;
-        GncBridgePolicy.Decision decision;
-        synchronized (LOCK) {
-            if (!POLICY.isTimerCurrent(taskSeq)) return;
-            long now = SystemClock.uptimeMillis();
-            decision = POLICY.onTimeout(now);
-            handler = currentHandlerRef.get();
-        }
-        // Never fabricate a late finish_callback; only ensure home leash is visible when needed.
-        if (decision.showHomeFallback) {
-            showHomeLeash(handler);
-            HookSettings.log(TAG + "GNC bridge timeout; home show backstop only");
+        try {
+            Object handler;
+            GncBridgePolicy.Decision decision;
+            synchronized (LOCK) {
+                if (!POLICY.isTimerCurrent(taskSeq)) return;
+                long now = SystemClock.uptimeMillis();
+                decision = POLICY.onTimeout(now);
+                handler = currentHandlerRef.get();
+            }
+            // Never fabricate a late finish_callback; only ensure home leash is visible when needed.
+            if (decision.showHomeFallback) {
+                showHomeLeash(handler);
+                HookSettings.log(TAG + "GNC bridge timeout; home show backstop only");
+            }
+        } catch (Throwable error) {
+            HookInstall.noteRuntimeError(GROUP_ID, runtimeFailed, error);
         }
     }
 
@@ -509,7 +593,7 @@ final class GncFinishBridge {
             HookInstall.noteRuntimeError(GROUP_ID, runtimeFailed, error);
             return false;
         }
-        if (src.replyTo == null) return false;
+        if (src == null || src.replyTo == null) return false;
 
         try {
             // ip3.sendCallbackTo checks y before sending and sets y=true; setting y=true ourselves
@@ -528,10 +612,21 @@ final class GncFinishBridge {
         }
     }
 
-    /** Third-party default Home check via public resolveActivity(MATCH_DEFAULT_ONLY), 3s cache. */
+    /** Third-party default Home check: prefers zero-IPC in-process homeObserver, falls back to 3s PM cache. */
     private static boolean isThirdPartyHome() {
+        Method otherDesk = isOtherDeskMethod;
+        if (otherDesk != null) {
+            try {
+                Object val = otherDesk.invoke(null);
+                if (val instanceof Boolean) return (Boolean) val;
+            } catch (Throwable ignored) {
+                // Fall through to PackageManager check.
+            }
+        }
         long now = SystemClock.uptimeMillis();
-        if (now - homeRoleCheckedAtMs < 3000L) return cachedThirdPartyHome;
+        if (homeRoleCheckedAtMs != Long.MIN_VALUE && now - homeRoleCheckedAtMs < 3000L) {
+            return cachedThirdPartyHome;
+        }
         boolean result = cachedThirdPartyHome;
         Context ctx = appContext;
         if (ctx != null) {

@@ -44,6 +44,22 @@ public final class GncBridgePolicyTest {
         check(GncBridgePolicy.boostedStiffness(-5f) == -5f, "negative stiffness untouched");
         check(Float.isNaN(GncBridgePolicy.boostedStiffness(Float.NaN)), "NaN stiffness untouched");
 
+        // isValidIconRect: accepts real in-screen icon rect, rejects empty/off-screen/oversized/NaN.
+        check(GncBridgePolicy.isValidIconRect(184f, 1581f, 352f, 1749f, 1440, 3168),
+                "real Niagara icon rect accepted");
+        check(!GncBridgePolicy.isValidIconRect(0f, 0f, 0f, 0f, 1440, 3168), "empty rect rejected");
+        check(!GncBridgePolicy.isValidIconRect(-200f, 100f, -10f, 260f, 1440, 3168), "off-screen left rejected");
+        check(!GncBridgePolicy.isValidIconRect(100f, 3200f, 260f, 3360f, 1440, 3168), "off-screen bottom rejected");
+        check(!GncBridgePolicy.isValidIconRect(0f, 0f, 1500f, 200f, 1440, 3168), "oversized width rejected");
+        check(!GncBridgePolicy.isValidIconRect(Float.NaN, 100f, 200f, 200f, 1440, 3168), "NaN rect rejected");
+
+        // shouldApplyAlphaEnvelope: immediate with accepted target, after grace window on no-reply.
+        check(GncBridgePolicy.shouldApplyAlphaEnvelope(true, 10L), "accepted target envelopes before grace");
+        check(!GncBridgePolicy.shouldApplyAlphaEnvelope(false, 30L), "no-reply waits during grace");
+        check(GncBridgePolicy.shouldApplyAlphaEnvelope(false, 60L), "no-reply envelopes after grace");
+        check(!GncBridgePolicy.shouldApplyAlphaEnvelope(true, -1L), "negative elapsed rejected");
+        check(!GncBridgePolicy.shouldApplyAlphaEnvelope(true, 700L), "stale elapsed rejected");
+
         // Normal flow: session stays active through finish window; after send, timeout is a no-op.
         GncBridgePolicy p = new GncBridgePolicy();
         GncBridgePolicy.Decision b1 = p.beginGesture(1000L, 250L);

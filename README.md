@@ -41,7 +41,7 @@
 
 **真机实测结论**：上述图层守卫能挡住 ColorOS 起始窗口与壁纸层对透明桌面的干扰，但 PJZ110 上从 B 站视频详情页上滑回 Niagara 时偶发的约 1 秒黑屏/旧画面残影，最终确认由 **Niagara 的媒体播放器浮层与 ColorOS 转场叠加**触发；**关闭 Niagara 的媒体播放器功能后，该上滑黑屏消失**。因此这些 Hook 属于通用缓解，不替代该设置项。
 
-### 4.2 第三方桌面回桌面 GNC 弹簧落点桥（v1.8.5，仅 `com.android.launcher`）
+### 4.2 第三方桌面回桌面 GNC 弹簧落点桥（v1.8.5 起，仅 `com.android.launcher`）
 
 - **问题根因**：`OplusLauncher 17.6.4` 保留了完整的 `gesture_nav_contract_v1`（GNC）接收路径，Niagara 也会通过契约回传目标图标在桌面上的真实矩形坐标。但在第三方桌面（非系统桌面 `S3=false`）路径下，原生只把回包矩形写入 `ip3.w`，**不会重定向正在运行的回桌面矩形弹簧**（`CustomRectFSpringAnim`），弹簧终点仍是底部 Dock 虚拟槽。旧版再用 `0ms` 压制 D0 时，会留下一块半透明卡片在屏幕中下方悬停并向底部下坠后硬切。
 - **桥接方案（不注入第三方桌面）**：仅在竖屏、默认桌面为第三方桌面（非系统桌面）、全屏手势、非小窗/分屏/多选触发态且桥符号自检通过时启用：
@@ -50,7 +50,7 @@
   3. 仅对当帧输出 alpha 叠加 `110–230ms` 的 smoothstep 衰减包络（不改弹簧内部 alpha 状态），并在 `238ms`（原生清理前）发送一次真实 `finish_callback`（同时置防重标志避免原生重发）。
 - **边界与兜底**：
   - **横屏完全不进桥**：横屏维持原有 `160ms` 时长与 `220ms` 超时/`Home` 出现收尾逻辑，未做改动。
-  - **Niagara 未回包**：当目标不在当前列表可定位范围等情况下 Niagara 不回传坐标时，模块不重定向弹簧、不伪造也不补发迟到的 `finish_callback`，超时窗口（`duration + 150ms`）仅做桌面显示兜底，不会卡死桥状态，后续可定位手势自动恢复正常桥接。
+  - **Niagara 未回包**：当目标不在当前列表可定位范围等情况下 Niagara 不回传坐标时，模块不重定向弹簧、不伪造也不补发迟到的 `finish_callback`；`v1.8.6` 起在 `D0` 后超过 `60ms` 宽限期仍无有效回包时同样叠加平滑 alpha 淡出包络（并仅采纳回包 `Bundle` 中经屏幕边界校验的图标矩形，不再误读预填底部虚拟槽），超时窗口（`duration + 150ms`）做桌面显示兜底，后续可定位手势自动恢复正常桥接。
   - **独立自检**：桥符号与类结构自检独立放在 `GncBridgeSymbols`（当前严格限定 `OplusLauncher 17.6.4` / `170060004`），与 `LauncherSymbols` 主表解耦；任一结构不符只停用本桥，其余功能不受影响。第三方桌面（Niagara）本身无需加入 LSPosed 作用域。
 - **真机实测（PJZ110 / OplusLauncher 17.6.4 / Niagara）**：同视图同亮度对比旧版 `0ms` 压制，回桌面卡片残块不再下漂到 Dock 槽位悬停，而是缩小飞向真实图标位置淡没；常规 5 次 + 80ms 连点 10/10 + 30ms 极速连点 10/10 无黑屏、无叠影、无卡死（录屏帧平均亮度最低值约 93，无黑帧）；真实横屏（`ROTATION_90`）下常规回桌面与 80ms 连点全部成功且桥触发计数为 0（完全走原生横屏分支）；连续无回包场景超时兜底 7/7 正常落地桌面，切回可定位列表后无需重启即恢复桥接。
 
@@ -60,13 +60,13 @@
 - **原生双小窗配额恢复**（`PanoramaHomeHook`）：拦截系统桌面在检测到 Niagara 为默认桌面时将 `panoramic_forced_disable_state` 降级写为 `1` 的行为，保持原生 `maxFlexibleTaskNum = 2` 双浮窗配额。
 - **横屏转小窗后最近任务偶发平铺修复**（`RecentsLayoutPresetHook`）：ColorOS 17 上滑手势会把 `LayoutEffectEngineManager` 切到 `LINEAR`；当手势结束在浮窗或桌面时，`FallbackRecentsView` 缺少原生桌面状态控制器的预设复位。在 `FallbackRecentsView` 状态稳定与手势结束节点按需恢复 `ActivePreset.STACK`（不干扰拖拽过渡与用户主动选择的平铺模式）。
 - **Niagara 桌面主页卡片全路径拦截**（`RecentsHomeCardHook`）：同时拦截 `io7.N1` 任务组绑定、`FallbackRecentsView.W2` stub 卡片创建，以及 `FallbackRecentsView.E2(null, RECENTS, ...)` 后残留 `C6` 的清理；保留 Niagara 设置页卡片与分屏任务组。
-- **QQ 浮窗最近任务预览上下黑边修复**（`RecentsThumbnailHook`）：在 QQ 浮窗缩略图满足比例居中裁切条件时，同步清空异形裁切、应用 cover 缩放，并临时绕过 `OplusTaskThumbnailViewImpl.onDraw` 的浮窗内缩绘制分支（视图复用时还原原值）。
+- **浮窗最近任务预览上下黑边修复**（`RecentsThumbnailHook`）：在 `OplusLauncher 17.6.4` 上对满足 9:16 比例居中留白的浮窗任务卡片保留完整未裁切缩略图，并通过 `RenderNode` + `RenderEffect` 高斯模糊上下边缘平滑补齐外框（回收时主动释放 DisplayList）；在 `17.5.5` 等旧版本上自动降级回 QQ 浮窗 cover 缩放方案。
 - **堆叠模式偶发超大卡片遮挡「清除」修复**（`RecentsTaskScaleHook`）：点击最近任务卡片启动应用时，`k49.f` 会将卡片的 `NativeScale`（`MultiPropertyFactory` slot 2）拉大至全屏比例（约 `1.54x`）；堆叠模式下 `OplusStackTaskView.A()` 为保住 `translationZ` 跳过了 `super.A()`，且 Stack V2 曲线只写 slot 3、重进最近任务时 `k29` 只复位第 0 张卡，导致复用到非第 0 张的卡片叠加为约 `1.46x` 铺满背后并盖住「清除」按钮。在非启动/非按压态下于 `OplusStackTaskView.A()`、任务绑定及 `FallbackRecentsView` 稳态节点自动归位 `NativeScaleX/Y` 与 `J` 为 `1.0f`。
 
 ### 6. 固化第三方默认桌面（v1.4.0，默认启用）
 
 - **固化第三方默认桌面**（`android`）：在系统设置选好第三方默认桌面后，避免厂商的强制默认逻辑把 `HOME` 请求导向系统桌面。不锁死指定包、不修改 HOME 角色或厂商配置，仍可手动切换到其他桌面。专注模式、没有可用第三方候选等情况保留系统行为。
-- 默认启用、不提供开关，只适配 PJZ110（ColorOS 17 / API 37，OplusLauncher 17.5.5）。首次升级后保持 LSPosed 的「系统桌面」和「系统框架」作用域并重启手机即可。不要同时启用其他模块的同类功能。
+- 默认启用、不提供开关，适配 PJZ110（ColorOS 17 / API 37，`OplusLauncher 17.6.4` / `17.5.5`）。首次升级后保持 LSPosed 的「系统桌面」和「系统框架」作用域并重启手机即可。不要同时启用其他模块的同类功能。
 - 真机验收：确认 Niagara 和系统桌面可手动双向切换，返回桌面始终落在选定的第三方桌面；再回归手势、三键 Home、堆叠／平铺、上滑小窗和分屏。
 
 ### 7. 桌面拉起应用不再弹「想要打开」确认（v1.6.0 起，需系统框架）
@@ -82,7 +82,8 @@
 ## 适用环境与版本说明
 
 - **实测环境**：OnePlus / OPPO ColorOS 17（PJZ110），系统桌面 `com.android.launcher` **`17.6.4`（`versionCode = 170060004`）**，第三方桌面 Niagara Launcher。17.5.5（`170050005`）符号表保留在 `LauncherSymbols` 中。
-- **v1.8.5 变更（GNC 回桌面弹簧落点桥；自 v1.8.3 以来的完整版本，`1.8.4` 未单独发布 Release）**：① 新增第三方桌面竖屏回桌面 GNC 弹簧落点桥（见 4.2）：终点重定向到 Niagara 回传的真实图标矩形 + 四通道刚度 ×6 + `110–230ms` 输出 alpha 包络 + 238ms 单次真实收尾回调，独立 `GncBridgePolicy` / `GncFinishBridge` / `GncBridgeSymbols` 与 `GncBridgePolicyTest`；② 迁移至 **libxposed API 102**（包内 `XposedBridge` / `XC_MethodHook` / `XposedHelpers` 兼容门面与 `META-INF/xposed` 入口元数据，声明作用域为 `com.android.launcher` 与 `android`，运行时需 LSPosed 支持 API 102）；③ 增加分组健康自检与原子安装/回滚（`HookInstall`、`HealthTracker`、`HealthSummaryPolicy` 及设置页 Hook 健康自检卡片）、符号结构反射预检与有界运行时符号解析 L1 缓存（`SymbolShapePolicy`、`SymbolProbePolicy`、`RuntimeSymbolResolver`、`SymbolCachePolicy`）、自包含符号表与严格默认 HOME 放行策略（`AppStartConfirmPolicy` 等）。宿主纯 Java 单测 17 组全绿，PJZ110 / `OplusLauncher 17.6.4` / Niagara 真机回归通过。
+- **v1.8.6 变更（可靠性、功耗/安全与体验综合加固）**：① **GNC 桥缺陷修复与无回包平滑兜底**：修复 `sendCallbackTo` 中 `src == null` 的潜在 NPE 并隔离定时任务异常；通过 `lp3.R3`（`fallbackPendingHomeFactoryField`）精准绑定本轮 `ip3`，避免慢回包跨手势错绑；仅采纳回包 `Bundle` 中经 `GncBridgePolicy.isValidIconRect` 校验的图标矩形，杜绝误读 `ip3.m()` 预填的底部虚拟槽；无回包超过 `60ms` 宽限期后亦施加平滑 alpha 淡出包络（`shouldApplyAlphaEnvelope`），并在桥分支清理残留 `pendingShow`；`isThirdPartyHome()` 优先走零 IPC 的进程内方法 `homeObserverIsOtherDeskMethod`。② **浮窗缩略图模糊边缘填充加固**（`RecentsThumbnailHook`）：`17.6.4` 的 12 个 ambient-fill 扩展字段收口至独立类型校验 `AmbientFields.tryResolve`，在 `17.5.5` 或未来 OTA 字段变化时自动优雅降级回 QQ cover-crop；首帧或尺寸变化时按需刷新原生平滑曲率圆角；改用 `WeakReference<Bitmap>` 并在回收时显式 `backdrop.discardDisplayList()`；`NiagaraCompatGate` 增加 `ContentObserver` 内存缓存减少同步读 `Settings.Secure`。③ **功耗、安全与性能**：取消双进程每 10s 常驻心跳，改为状态变更推送 + 设置页按需 `ACTION_HEALTH_PING` 拉取；`HealthProvider` 跳过语义未变化的写盘，`HealthReportReceiver` 复用单一后台线程；为 `HealthReportReceiver`、`HealthTracker` ping 接收器与 `system_server` 日志中继补齐 API 34+ 发送方 UID 鉴权并清理遗留 `c17_debug_defer_home` 开关；为自写 `XposedHelpers` 补齐 `ConcurrentHashMap` 反射缓存、移除误裁 `Class<?>` 实参的 `trailingExplicitTypes`，`XposedBridge` 0 参热路径复用 `EMPTY_ARGS`；`RuntimeSymbolResolver` 快速路径跳过重复全表校验、未知版本 APK 指纹改为首尾采样哈希且同步探测预算收紧至 `600ms`。④ **API 102 规范与工程卫生**：`META-INF/xposed/scope.list` 系统框架作用域按 API 102 规范改为 `system`；修正 `SettingsActivity.SOURCE_URL` 为当前仓库地址并改用 `LauncherSymbols.isKnownVersion`；CI 临时密钥产物改名 `ColorOS17HomeToolkit-ci-tempkey-apk` 防误装。验证：宿主 **17 组纯 Java 单测全绿**、本地正式签名构建通过（因改动涉及 `system_server` 与 `scope.list`，安装后建议重启手机并做真机复核）。
+- **v1.8.5 变更（GNC 回桌面弹簧落点桥；自 v1.8.3 以来的完整版本，`1.8.4` 未单独发布 Release）**：① 新增第三方桌面竖屏回桌面 GNC 弹簧落点桥（见 4.2）：终点重定向到 Niagara 回传的真实图标矩形 + 四通道刚度 ×6 + `110–230ms` 输出 alpha 包络 + 238ms 单次真实收尾回调，独立 `GncBridgePolicy` / `GncFinishBridge` / `GncBridgeSymbols` 与 `GncBridgePolicyTest`；② 迁移至 **libxposed API 102**（包内 `XposedBridge` / `XC_MethodHook` / `XposedHelpers` 兼容门面，以及 `META-INF/xposed` 入口元数据，声明作用域为 `com.android.launcher` 与 `android`，运行时需 LSPosed 支持 API 102）；③ 增加分组健康自检与原子安装/回滚（`HookInstall`、`HealthTracker`、`HealthSummaryPolicy` 及设置页 Hook 健康自检卡片）、符号结构反射预检与有界运行时符号解析 L1 缓存（`SymbolShapePolicy`、`SymbolProbePolicy`、`RuntimeSymbolResolver`、`SymbolCachePolicy`）、自包含符号表与严格默认 HOME 放行策略（`AppStartConfirmPolicy` 等）。宿主纯 Java 单测 17 组全绿，PJZ110 / `OplusLauncher 17.6.4` / Niagara 真机回归通过。
 - **v1.8.3 变更（符号收口、离线自动探测与补齐 17.6.4 横屏小窗延迟拉起 Home）**：① 将全部 `com.android.launcher` 侧 R8 混淆符号收口到 [LauncherSymbols.java](src/main/java/io/github/c17hometoolkit/LauncherSymbols.java)（命名 `Builder` + `baseBuilder` + `build1755()`/`build1764()`），消除分散在各 Hook 文件中的硬编码短名与版本三元分支；② 修正 `forVersion()` 未知版本回退方向（改为回退到最新表 `17.6.4`），并按历史提交恢复 5 个 Hook 的 `17.5.5` 映射（消除混写）；③ 新增离线符号探测脚本 [tools/find_launcher_symbols.py](tools/find_launcher_symbols.py)（基于 `androguard`，不膨胀 APK，支持 `--verify` / `--emit-java`）、[tests/LauncherSymbolsTest.java](tests/LauncherSymbolsTest.java) 及维护指南 [PORTING.md](PORTING.md)；④ 补齐 `17.6.4` 的面板复位（`t59.s1` + `er7.L2()`）与横屏小窗/分屏延迟拉起 Home（`lp3.M2(ip3, vc9)` + `c.g1(hac, Runnable)` + `s97.onAnimationCancel` + `gesture.c.z1` + `i79.j` + `j94.c`），旧 `fo3.D` 覆写分支仍保持停用。PJZ110 / `OplusLauncher 17.6.4` 实测：144/144 符号校验 0 差异，10 组单测全绿，横屏上滑切小窗两次完整触发 `deferred Home launch → 32768 transition → zoom-finish (delay=260ms)` 且零崩溃。
 - **v1.8.2 变更（修复竖屏打开应用上滑切小窗时出现「一大一小」两张卡片）**：在 Niagara 等第三方桌面下，从应用上滑并把手指停在浮窗目标上时，原生桌面的正常画面是只显示当前应用卡片（背景虚化），而 `FallbackRecentsView` 仍保留堆叠的其他任务卡，导致旧任务（如微信）以另一张更大的卡片留在背景，盖住壁纸并与当前卡片重叠。新增 `TriggerFocusHook`：在 17.6.4 的触发面板选择动画监听 `t97.onAnimationStart` 显示非零目标类型时，将除运行任务卡外的其他 `OplusStackTaskView` 暂时设为 `INVISIBLE`，取消选择、面板 reset 或手势结束时恢复原可见性。真机（PJZ110 / OplusLauncher 17.6.4，Niagara）实测：手指停在「松手切换为浮窗」时仅显示当前时钟卡片，松手后正常缩成右上角浮窗并恢复桌面，其他任务卡可见性也随之复位。
 - **v1.8.1 变更（修复横屏应用切后台画面异常）**：在横屏应用内上滑切后台时，v1.8.0 只给 `RecentsActivity` 设了 `NOSENSOR`，却未开启虚拟旋转，`RecentsActivity` 被 WindowManager 以固定旋转变换按竖屏缓冲渲染在横屏显示上，`RecentsController.start` 后转场一直不结束（`app switch boost timeout, transition isPlaying:true`），最近任务界面侧转并卡住。v1.8.1 补齐 17.6.4 的 R8 映射：`RecentsActivityInterface` `wo3.m`、`BaseActivityInterface` `eh0.a`、`RecentsOrientedState` `bq7(Context, eh0, boolean)`，在加载时和构造前把活动接口的虚拟旋转标志置为 `true`。真机 PJZ110 / OplusLauncher 17.6.4：从 B 站直播横屏全屏上滑切后台，转场约 1.1s 内正常结束（`RecentsController.finishInner` / `cleanup`），显示回到竖屏 Niagara 桌面，不再停留在侧转的最近任务画面。
@@ -106,8 +107,8 @@
 1. 下载并安装 APK（见 [Releases](../../releases) 或通过 GitHub Actions / 本地构建）。
 2. 打开 **LSPosed 管理器 → 模块 → ColorOS 17 Home Toolkit**：
    - 勾选 **系统桌面 (`com.android.launcher`)**（必选）
-   - 勾选 **系统框架 (`android`)**（推荐：启用横屏小窗原生 `32768` 衔接、第三方桌面无缝旋转与 Niagara 无障碍保活）
-3. 仅更新桌面侧时重启 `com.android.launcher` 即可生效；首次勾选/更新 **系统框架 (`android`)** 后需**重启手机一次**。**从 `v1.8.3` 或更早版本升级到 `v1.8.5`** 因包含底层到 libxposed API 102 的迁移，请确认 LSPosed 支持 API 102，并在覆盖安装后**重启手机一次**（无需勾选 Niagara）。
+   - 勾选 **系统框架 (`system`)**（推荐：启用横屏小窗原生 `32768` 衔接、第三方桌面无缝旋转与 Niagara 无障碍保活；`v1.8.6` 起 `scope.list` 已按 libxposed API 102 规范声明为 `system`）
+3. 仅更新桌面侧时重启 `com.android.launcher` 即可生效；首次勾选/更新 **系统框架 (`system`)** 后需**重启手机一次**。**升级到 `v1.8.6`**（含 `system_server` 侧反射缓存/鉴权/健康按需拉取与 `scope.list` 调整）或**从 `v1.8.3` 及更早版本跨越 API 102 迁移升级**时，请确认 LSPosed 支持 API 102，并在覆盖安装后**重启手机一次**（无需勾选 Niagara）。
 4. 设置页仅保留「最近任务样式」与底部「记录模块日志」开关（以及 Hook 健康自检卡片）。以下修复随模块加载自动生效，**不提供开关**（需系统框架作用域的项目已标注）：
    - 小窗 / 分屏上滑手势
    - 横屏手势、小窗过渡割裂与面板偏移修复（需系统框架）
@@ -119,7 +120,7 @@
    - 跳过三键导航 Home 动画
    - 模块日志（LSPosed 日志标签 `C17HomeToolkit`）
 5. **最近任务样式**：在 LSPosed 勾选「系统桌面」，并为本应用授予 **Root**（或安装并授权 **Shizuku**，二者其一），然后在设置页点击「堆叠」或「平铺」。应用通过 root / Shizuku 写入并回读当前用户的 `key_recent_style`，成功后重载系统桌面，无需重启手机。设置页底部「复制诊断信息」会输出模块版本、机型、默认桌面与当前样式，报障时一并附上即可。
-   - **Niagara 兼容范围**：PJZ110、OplusLauncher 17.5.5（`170050005`），且 Niagara 为默认桌面。原厂 Launcher 在这条路径会忽略堆叠设置；兼容 Hook 仅在该场景选择「堆叠」时启用原生堆叠，选择「平铺」则保留原厂判断。无需安装旧 `recent_style_switcher` 模块，也不修改默认桌面或新增 LSPosed 作用域。
+   - **Niagara 兼容范围**：PJZ110、`OplusLauncher 17.6.4` / `17.5.5`，且 Niagara 为默认桌面。原厂 Launcher 在这条路径会忽略堆叠设置；兼容 Hook 仅在该场景选择「堆叠」时启用原生堆叠，选择「平铺」则保留原厂判断。无需安装旧 `recent_style_switcher` 模块，也不修改默认桌面或新增 LSPosed 作用域。
 
 ---
 
@@ -142,7 +143,7 @@ src/main/
 │   ├── RecentsStackHook.java           # Niagara 堆叠最近任务能力放行
 │   ├── RecentsLayoutPresetHook.java    # FallbackRecentsView 堆叠预设复位（防偶发平铺）
 │   ├── RecentsHomeCardHook.java        # Niagara 主页占位卡拦截与 C6 清理
-│   ├── RecentsThumbnailHook.java       # QQ 浮窗最近任务预览黑边修复
+│   ├── RecentsThumbnailHook.java       # 浮窗最近任务缩略图模糊边缘填充（17.5.5 降级 QQ 裁剪）
 │   ├── RecentsTaskScaleHook.java       # 堆叠模式残留 NativeScale 超大卡片修复
 │   ├── SystemServerHook.java           # system_server 侧 WM 无缝旋转/小窗衔接、返回桌面黑屏守卫与默认桌面固化
 │   ├── AppStartConfirmHook.java        # system_server 侧跳过桌面发起跳转的「想要打开」确认

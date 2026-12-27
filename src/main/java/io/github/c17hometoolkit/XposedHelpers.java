@@ -5,14 +5,71 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Package-local reflection helpers mirroring the exact XposedHelpers overloads used by this
- * module (searching superclasses, trailing Class<?> parameter hints for varargs calls, and
+ * Package-local reflection helpers mirroring the XposedHelpers overloads used by this module
+ * (searching superclasses, caching resolved Field/Method handles for hot-path calls, and
  * NoSuchFieldError / NoSuchMethodError failure types). Contains no framework dependencies.
  */
 public final class XposedHelpers {
+    private static final int MAX_CACHE_SIZE = 512;
+    private static final ConcurrentHashMap<FieldKey, Field> FIELD_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<MethodKey, Method> METHOD_CACHE = new ConcurrentHashMap<>();
+
+    private static final class FieldKey {
+        final Class<?> cls;
+        final String name;
+        final int hash;
+
+        FieldKey(Class<?> cls, String name) {
+            this.cls = cls;
+            this.name = name;
+            this.hash = 31 * System.identityHashCode(cls) + name.hashCode();
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof FieldKey)) return false;
+            FieldKey k = (FieldKey) o;
+            return cls == k.cls && name.equals(k.name);
+        }
+    }
+
+    private static final class MethodKey {
+        final Class<?> cls;
+        final String name;
+        final boolean requireStatic;
+        final Class<?>[] argTypes;
+        final int hash;
+
+        MethodKey(Class<?> cls, String name, boolean requireStatic, Class<?>[] argTypes) {
+            this.cls = cls;
+            this.name = name;
+            this.requireStatic = requireStatic;
+            this.argTypes = argTypes;
+            int h = System.identityHashCode(cls);
+            h = 31 * h + name.hashCode();
+            h = 31 * h + (requireStatic ? 1 : 0);
+            h = 31 * h + Arrays.hashCode(argTypes);
+            this.hash = h;
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof MethodKey)) return false;
+            MethodKey k = (MethodKey) o;
+            return cls == k.cls && requireStatic == k.requireStatic
+                    && name.equals(k.name) && Arrays.equals(argTypes, k.argTypes);
+        }
+    }
+
     private XposedHelpers() {}
 
     public static Class<?> findClass(String className, ClassLoader loader) {
@@ -24,11 +81,15 @@ public final class XposedHelpers {
     }
 
     public static Field findField(Class<?> clazz, String fieldName) {
+        FieldKey key = new FieldKey(clazz, fieldName);
+        Field cached = FIELD_CACHE.get(key);
+        if (cached != null) return cached;
         Class<?> cur = clazz;
         while (cur != null) {
             try {
                 Field f = cur.getDeclaredField(fieldName);
                 f.setAccessible(true);
+                if (FIELD_CACHE.size() < MAX_CACHE_SIZE) FIELD_CACHE.putIfAbsent(key, f);
                 return f;
             } catch (NoSuchFieldException ignored) {
                 cur = cur.getSuperclass();
@@ -98,10 +159,9 @@ public final class XposedHelpers {
 
     public static Object callMethod(Object obj, String methodName, Object... args) throws Exception {
         if (obj == null) throw new NullPointerException("target is null");
+        Object[] vals = args != null ? args : new Object[0];
         Class<?> cls = obj.getClass();
-        Method m = resolveBestMethod(cls, methodName, false, args);
-        m.setAccessible(true);
-        Object[] vals = stripTypeHints(args);
+        Method m = resolveBestMethod(cls, methodName, false, vals);
         try {
             return m.invoke(obj, vals);
         } catch (java.lang.reflect.InvocationTargetException e) {
@@ -113,9 +173,8 @@ public final class XposedHelpers {
     }
 
     public static Object callStaticMethod(Class<?> cls, String methodName, Object... args) throws Exception {
-        Method m = resolveBestMethod(cls, methodName, true, args);
-        m.setAccessible(true);
-        Object[] vals = stripTypeHints(args);
+        Object[] vals = args != null ? args : new Object[0];
+        Method m = resolveBestMethod(cls, methodName, true, vals);
         try {
             return m.invoke(null, vals);
         } catch (java.lang.reflect.InvocationTargetException e) {
@@ -127,12 +186,9 @@ public final class XposedHelpers {
     }
 
     public static Object newInstance(Class<?> clazz, Object... args) throws Exception {
-        Class<?>[] types = trailingExplicitTypes(args);
-        Constructor<?> c = types != null
-                ? clazz.getDeclaredConstructor(types)
-                : resolveBestConstructor(clazz, args);
+        Object[] vals = args != null ? args : new Object[0];
+        Constructor<?> c = resolveBestConstructor(clazz, vals);
         c.setAccessible(true);
-        Object[] vals = stripTypeHints(args);
         try {
             return c.newInstance(vals);
         } catch (java.lang.reflect.InvocationTargetException e) {
@@ -187,20 +243,15 @@ public final class XposedHelpers {
     }
 
     private static Method resolveBestMethod(Class<?> cls, String name, boolean requireStatic,
-                                            Object[] args) throws NoSuchMethodException {
-        Class<?>[] explicit = trailingExplicitTypes(args);
-        Object[] vals = stripTypeHints(args);
-        if (explicit != null) {
-            Class<?> cur = cls;
-            while (cur != null) {
-                try {
-                    Method m = cur.getDeclaredMethod(name, explicit);
-                    if (!requireStatic || Modifier.isStatic(m.getModifiers())) return m;
-                } catch (NoSuchMethodException ignored) {
-                }
-                cur = cur.getSuperclass();
-            }
+                                            Object[] vals) throws NoSuchMethodException {
+        Class<?>[] argTypes = new Class<?>[vals.length];
+        for (int i = 0; i < vals.length; i++) {
+            argTypes[i] = vals[i] != null ? vals[i].getClass() : null;
         }
+        MethodKey key = new MethodKey(cls, name, requireStatic, argTypes);
+        Method cached = METHOD_CACHE.get(key);
+        if (cached != null) return cached;
+
         List<Method> candidates = new ArrayList<>();
         for (Method m : cls.getMethods()) collectMatching(m, name, requireStatic, vals, candidates);
         for (Method m : cls.getDeclaredMethods()) collectMatching(m, name, requireStatic, vals, candidates);
@@ -208,11 +259,13 @@ public final class XposedHelpers {
             throw new NoSuchMethodException(cls.getName() + "#" + name + " argc=" + vals.length);
         }
         candidates.sort((a, b) -> scoreMethod(b, vals) - scoreMethod(a, vals));
-        return candidates.get(0);
+        Method chosen = candidates.get(0);
+        chosen.setAccessible(true);
+        if (METHOD_CACHE.size() < MAX_CACHE_SIZE) METHOD_CACHE.putIfAbsent(key, chosen);
+        return chosen;
     }
 
-    private static Constructor<?> resolveBestConstructor(Class<?> cls, Object[] args) throws NoSuchMethodException {
-        Object[] vals = stripTypeHints(args);
+    private static Constructor<?> resolveBestConstructor(Class<?> cls, Object[] vals) throws NoSuchMethodException {
         List<Constructor<?>> candidates = new ArrayList<>();
         for (Constructor<?> c : cls.getConstructors()) {
             if (isAssignableParams(c.getParameterTypes(), vals)) candidates.add(c);
@@ -272,23 +325,5 @@ public final class XposedHelpers {
         if (c == byte.class) return Byte.class;
         if (c == char.class) return Character.class;
         return Void.class;
-    }
-
-    private static Class<?>[] trailingExplicitTypes(Object[] args) {
-        if (args == null || args.length == 0 || !(args[args.length - 1] instanceof Class)) return null;
-        int end = args.length;
-        int start = end;
-        while (start > 0 && args[start - 1] instanceof Class) start--;
-        Class<?>[] types = new Class<?>[end - start];
-        for (int i = start; i < end; i++) types[i - start] = (Class<?>) args[i];
-        return types;
-    }
-
-    private static Object[] stripTypeHints(Object[] args) {
-        Class<?>[] types = trailingExplicitTypes(args);
-        if (types == null) return args != null ? args : new Object[0];
-        Object[] vals = new Object[args.length - types.length];
-        System.arraycopy(args, 0, vals, 0, vals.length);
-        return vals;
     }
 }
