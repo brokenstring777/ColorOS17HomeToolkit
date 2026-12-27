@@ -217,6 +217,9 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                     () -> installHomeKeyHook(loader, symbols));
             HookInstall.runGroup("l_gesture_anim", "手势回桌面动画补齐与防闪", 2,
                     () -> installGestureAnimationHook(loader, symbols));
+            boolean gncBridgeInstalled = HookInstall.runGroup("l_gnc_finish_bridge", "GNC 回桌面弹簧重定向与收尾", 3,
+                    () -> GncFinishBridge.install(app, loader, symbols, activeVersionCode));
+            GncFinishBridge.setInstalled(gncBridgeInstalled);
 
             if (!HealthTracker.hasUnsettledGroups()) {
                 launcherAllSettled = true;
@@ -485,6 +488,11 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                     if (param.hasThrowable() || failed.get()) return;
                     try {
                         Object props = param.args[0];
+                        if (GncFinishBridge.isGncSessionActiveFor(param.thisObject)) {
+                            GncFinishBridge.noteHomeLeash(param.thisObject, props, show);
+                            show.invoke(props);
+                            return;
+                        }
                         if (!HookSettings.deferHomeSurfaceForDebug()) {
                             show.invoke(props);
                             return;
@@ -867,6 +875,19 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                         param.setObjectExtra("landscapeHome", landscape);
                         // In landscape, keep a brief hold (160ms) until Niagara's Home leash arrives in io3.y1,
                         // preventing a snap-back flicker to the landscape app before rotation completes.
+                        boolean gncBridge = !landscape && GncFinishBridge.shouldBridge(
+                                fallback.isInstance(param.thisObject), true, false,
+                                triggerSelectedTypeField.getInt(param.thisObject),
+                                isInSelectedField != null && isInSelectedField.getBoolean(null),
+                                true);
+                        if (gncBridge) {
+                            // Unpress D0: keep stock duration (250ms) and stock endRunningWindowAnim finish.
+                            // GncFinishBridge retargets the running rect spring to Niagara's icon rect and sends
+                            // finish_callback once; clearing skipHome keeps afterHookedMethod from finishing early.
+                            param.setObjectExtra("skipHome", false);
+                            GncFinishBridge.onBeforeD0(param.thisObject, (Long) param.args[2]);
+                            return;
+                        }
                         param.args[2] = landscape ? 160L : 0L;
                     } catch (Throwable error) {
                         reportFailure(failed, "gesture animation", error);
