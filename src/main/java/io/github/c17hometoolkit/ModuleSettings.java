@@ -53,7 +53,13 @@ public final class ModuleSettings {
             android.content.Intent intent = new android.content.Intent(ACTION_LOGS_SYNC);
             intent.setPackage("android");
             intent.putExtra(LOGS, enabled);
-            context.sendBroadcast(intent);
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                Bundle opts = android.app.BroadcastOptions.makeBasic()
+                        .setShareIdentityEnabled(true).toBundle();
+                context.sendBroadcast(intent, null, opts);
+            } else {
+                context.sendBroadcast(intent);
+            }
         } catch (Throwable ignored) {
         }
     }

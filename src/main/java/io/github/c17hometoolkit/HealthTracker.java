@@ -155,7 +155,13 @@ final class HealthTracker {
         Bundle aliveExtras = new Bundle();
         aliveExtras.putBinder("alive", ALIVE_HOLDER.binder);
         intent.putExtras(aliveExtras);
-        appCtx.sendBroadcast(intent);
+        if (Build.VERSION.SDK_INT >= 34) {
+            Bundle opts = android.app.BroadcastOptions.makeBasic()
+                    .setShareIdentityEnabled(true).toBundle();
+            appCtx.sendBroadcast(intent, null, opts);
+        } else {
+            appCtx.sendBroadcast(intent);
+        }
     }
 
     static void recordSymbolShape(String summary, int failedCount, long elapsedMs, String failedKeys) {

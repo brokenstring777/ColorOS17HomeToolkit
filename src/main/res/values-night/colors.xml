@@ -18,6 +18,7 @@
     <color name="c17_status_success">#8DD59F</color>
     <color name="c17_status_error">#F2B8B5</color>
     <color name="c17_success_container">#173D27</color>
+    <color name="c17_warning_container">#3B2E14</color>
     <color name="c17_info_container">#182E4D</color>
     <color name="c17_error_container">#4A2322</color>
 </resources>

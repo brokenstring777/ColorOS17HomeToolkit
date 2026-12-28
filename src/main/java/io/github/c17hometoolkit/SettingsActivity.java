@@ -38,13 +38,34 @@ public final class SettingsActivity extends Activity {
     private View recentsStatusContainer;
     private ImageView recentsStatusIcon;
     private ProgressBar recentsProgress;
-    private TextView moduleBadge;
-    private TextView moduleSummary;
+    private TextView statusBadge;
+    private TextView statusHeadline;
+    private TextView metaLauncherVersion;
+    private TextView metaLauncherNote;
+    private TextView metaFixesStatus;
+    private View statusActionBox;
+    private TextView statusActionText;
+    private View healthToggleRow;
+    private TextView healthToggleSummary;
+    private ImageView healthToggleChevron;
+    private View healthDetailContainer;
+    private View fixesToggleRow;
+    private ImageView fixesToggleChevron;
+    private View fixesDetailContainer;
     private TextView healthSummary;
     private TextView healthSymbolLine;
     private LinearLayout healthGroups;
+    private boolean healthExpanded;
+    private boolean fixesExpanded;
+    private boolean initialHealthCheckSettled;
     private volatile String lastHealthSnapshotJson = "";
     private final android.os.Handler healthUiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable settleHealthCheck = () -> {
+        if (!initialHealthCheckSettled) {
+            initialHealthCheckSettled = true;
+            refreshHealth();
+        }
+    };
     private final Runnable healthAutoRefresh = new Runnable() {
         @Override
         public void run() {
@@ -78,12 +99,31 @@ public final class SettingsActivity extends Activity {
         recentsStatusContainer = findViewById(R.id.recents_status_container);
         recentsStatusIcon = findViewById(R.id.recents_status_icon);
         recentsProgress = findViewById(R.id.recents_progress);
-        moduleBadge = findViewById(R.id.module_badge);
-        moduleSummary = findViewById(R.id.module_summary);
+        statusBadge = findViewById(R.id.status_badge);
+        statusHeadline = findViewById(R.id.status_headline);
+        metaLauncherVersion = findViewById(R.id.meta_launcher_version);
+        metaLauncherNote = findViewById(R.id.meta_launcher_note);
+        metaFixesStatus = findViewById(R.id.meta_fixes_status);
+        statusActionBox = findViewById(R.id.status_action_box);
+        statusActionText = findViewById(R.id.status_action_text);
+        healthToggleRow = findViewById(R.id.health_toggle_row);
+        healthToggleSummary = findViewById(R.id.health_toggle_summary);
+        healthToggleChevron = findViewById(R.id.health_toggle_chevron);
+        healthDetailContainer = findViewById(R.id.health_detail_container);
+        fixesToggleRow = findViewById(R.id.fixes_toggle_row);
+        fixesToggleChevron = findViewById(R.id.fixes_toggle_chevron);
+        fixesDetailContainer = findViewById(R.id.fixes_detail_container);
         healthSummary = findViewById(R.id.health_summary);
         healthSymbolLine = findViewById(R.id.health_symbol_line);
         healthGroups = findViewById(R.id.health_groups);
+
+        healthToggleRow.setOnClickListener(view -> setHealthExpanded(!healthExpanded, true));
+        fixesToggleRow.setOnClickListener(view -> setFixesExpanded(!fixesExpanded, true));
+        setHealthExpanded(false, false);
+        setFixesExpanded(false, false);
+
         findViewById(R.id.health_refresh).setOnClickListener(view -> {
+            initialHealthCheckSettled = true;
             pingHookedProcesses();
             refreshHealth();
             healthUiHandler.postDelayed(this::refreshHealth, 350L);
@@ -138,7 +178,9 @@ public final class SettingsActivity extends Activity {
         refreshHealth();
         refreshRecentsStyle();
         healthUiHandler.removeCallbacks(healthAutoRefresh);
+        healthUiHandler.removeCallbacks(settleHealthCheck);
         healthUiHandler.postDelayed(this::refreshHealth, 350L);
+        healthUiHandler.postDelayed(settleHealthCheck, 650L);
         healthUiHandler.postDelayed(healthAutoRefresh, 4000L);
     }
 
@@ -146,6 +188,31 @@ public final class SettingsActivity extends Activity {
     protected void onPause() {
         super.onPause();
         healthUiHandler.removeCallbacks(healthAutoRefresh);
+        healthUiHandler.removeCallbacks(settleHealthCheck);
+    }
+
+    private void setHealthExpanded(boolean expanded, boolean animate) {
+        healthExpanded = expanded;
+        toggleSection(healthToggleRow, healthDetailContainer, healthToggleChevron, expanded, animate);
+    }
+
+    private void setFixesExpanded(boolean expanded, boolean animate) {
+        fixesExpanded = expanded;
+        toggleSection(fixesToggleRow, fixesDetailContainer, fixesToggleChevron, expanded, animate);
+    }
+
+    private void toggleSection(View row, View container, ImageView chevron, boolean expanded, boolean animate) {
+        container.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        float targetRotation = expanded ? 180f : 0f;
+        float animScale = Settings.Global.getFloat(
+                getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        chevron.animate().cancel();
+        if (animate && animScale > 0f) {
+            chevron.animate().rotation(targetRotation).setDuration(150L).start();
+        } else {
+            chevron.setRotation(targetRotation);
+        }
+        row.setStateDescription(getString(expanded ? R.string.details_collapse_hint : R.string.details_expand_hint));
     }
 
     private void renderLogsState() {
@@ -155,29 +222,40 @@ public final class SettingsActivity extends Activity {
         suppressLogsCallback = false;
         logsSwitch.setContentDescription(getString(R.string.logs_title) + "："
                 + getString(enabled ? R.string.logs_state_on : R.string.logs_state_off));
-        logsSummary.setText(enabled ? R.string.logs_summary : R.string.logs_summary_off);
+        logsSummary.setText(enabled ? R.string.logs_summary_compact_on : R.string.logs_summary_compact_off);
     }
 
     private void updateModuleCard() {
         PackageInfo launcher = findStockLauncher();
         if (launcher == null) {
-            moduleBadge.setText(R.string.module_launcher_missing);
-            moduleBadge.setTextColor(getColor(R.color.c17_warning));
-            moduleBadge.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_info, 0, 0, 0);
-            moduleSummary.setText(R.string.module_summary_missing);
+            metaLauncherVersion.setText(R.string.status_launcher_missing);
+            metaLauncherVersion.setTextColor(getColor(R.color.c17_warning));
+            metaLauncherNote.setVisibility(View.GONE);
+            applyBadge(R.string.status_launcher_missing, R.drawable.bg_badge_warning,
+                    R.drawable.ic_info, R.color.c17_warning);
+            statusHeadline.setText(R.string.module_summary_missing);
             return;
         }
-        moduleBadge.setText(R.string.module_detected);
-        moduleBadge.setTextColor(getColor(R.color.c17_success));
-        moduleBadge.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_check, 0, 0, 0);
         String versionName = launcher.versionName == null ? "?" : launcher.versionName;
-        moduleSummary.setText(getString(R.string.module_summary, launcher.packageName,
-                versionName, launcher.getLongVersionCode()));
         long launcherCode = launcher.getLongVersionCode();
-        if (!LauncherSymbols.isKnownVersion(launcherCode)) {
-            moduleSummary.append("\n\n" + getString(R.string.module_version_mismatch,
-                    versionName, launcher.getLongVersionCode()));
-        }
+        metaLauncherVersion.setText(versionName + " (" + launcherCode + ")");
+        metaLauncherVersion.setTextColor(getColor(R.color.c17_text_primary));
+        metaLauncherNote.setVisibility(LauncherSymbols.isKnownVersion(launcherCode) ? View.GONE : View.VISIBLE);
+    }
+
+    private void applyBadge(int textRes, int bgRes, int iconRes, int colorRes) {
+        int color = getColor(colorRes);
+        statusBadge.setText(textRes);
+        statusBadge.setTextColor(color);
+        statusBadge.setBackgroundResource(bgRes);
+        statusBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0);
+        statusBadge.setCompoundDrawableTintList(ColorStateList.valueOf(color));
+    }
+
+    private void showStatusAction(String text, boolean warningStyle) {
+        statusActionBox.setBackgroundResource(warningStyle ? R.drawable.bg_notice_warning : R.drawable.bg_notice);
+        statusActionText.setText(text);
+        statusActionBox.setVisibility(View.VISIBLE);
     }
 
     private static final class ReadResult {
@@ -229,7 +307,7 @@ public final class SettingsActivity extends Activity {
         int label = RecentsStyle.STACKED.equals(result.style) ? R.string.recents_stacked
                 : RecentsStyle.TILED.equals(result.style) ? R.string.recents_tiled
                 : result.style == null ? R.string.recents_default : R.string.recents_unknown;
-        recentsCurrent.setText(getString(R.string.recents_current, getString(label)));
+        recentsCurrent.setText(getString(R.string.recents_current_short, getString(label)));
         recentsStacked.setSelected(RecentsStyle.STACKED.equals(result.style));
         recentsTiled.setSelected(RecentsStyle.TILED.equals(result.style));
         updateSelectionDescriptions();
@@ -425,7 +503,13 @@ public final class SettingsActivity extends Activity {
             try {
                 Intent ping = new Intent(HealthTracker.ACTION_HEALTH_PING);
                 ping.setPackage(pkg);
-                sendBroadcast(ping);
+                if (Build.VERSION.SDK_INT >= 34) {
+                    Bundle opts = android.app.BroadcastOptions.makeBasic()
+                            .setShareIdentityEnabled(true).toBundle();
+                    sendBroadcast(ping, null, opts);
+                } else {
+                    sendBroadcast(ping);
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -466,9 +550,17 @@ public final class SettingsActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
+        if (launcherRecord != null || systemRecord != null) {
+            initialHealthCheckSettled = true;
+        }
+
         String launcherSummary = summarizeHealthRecord("系统桌面", launcherRecord);
         String systemSummary = summarizeHealthRecord("系统框架", systemRecord);
         healthSummary.setText(launcherSummary + "\n" + systemSummary);
+
+        ProcessStats launcherStats = inspectRecord(launcherRecord);
+        ProcessStats systemStats = inspectRecord(systemRecord);
+        renderHeroStatus(launcherRecord, systemRecord, launcherStats, systemStats);
 
         if (launcherRecord != null) {
             org.json.JSONObject data = launcherRecord.optJSONObject("data");
@@ -493,20 +585,239 @@ public final class SettingsActivity extends Activity {
                     baseText += "\n未通过键：" + failedKeys;
                 }
                 healthSymbolLine.setText(baseText);
+                healthSymbolLine.setVisibility(View.VISIBLE);
             } else {
                 healthSymbolLine.setText("");
+                healthSymbolLine.setVisibility(View.GONE);
             }
         } else {
             healthSymbolLine.setText("");
+            healthSymbolLine.setVisibility(View.GONE);
         }
 
         healthGroups.removeAllViews();
-        if (launcherRecord != null) appendGroupHeader("桌面进程分组");
-        appendGroupsFromRecord(launcherRecord);
-        if (systemRecord != null) {
-            appendGroupHeader("系统框架分组");
-            appendGroupsFromRecord(systemRecord);
+        if (launcherRecord == null && systemRecord == null) {
+            TextView empty = new TextView(this);
+            empty.setText(R.string.details_no_report_yet);
+            empty.setTextSize(12f);
+            empty.setTextColor(getColor(R.color.c17_text_secondary));
+            empty.setLineSpacing(dp(2), 1f);
+            healthGroups.addView(empty);
+        } else {
+            if (launcherRecord != null) {
+                appendGroupHeader("桌面进程分组");
+                appendGroupsFromRecord(launcherRecord);
+            }
+            if (systemRecord != null) {
+                appendGroupHeader("系统框架分组");
+                appendGroupsFromRecord(systemRecord);
+            }
         }
+    }
+
+    private static final class ProcessStats {
+        boolean reported;
+        boolean alive;
+        int total;
+        int ok;
+        int bad;
+        int degraded;
+        int gated;
+        final java.util.List<String> badLabels = new java.util.ArrayList<>();
+        final java.util.List<String> degradedLabels = new java.util.ArrayList<>();
+    }
+
+    private ProcessStats inspectRecord(org.json.JSONObject rec) {
+        ProcessStats s = new ProcessStats();
+        if (rec == null) return s;
+        s.reported = true;
+        s.alive = rec.optBoolean("alive", false);
+        org.json.JSONObject data = rec.optJSONObject("data");
+        org.json.JSONArray groups = data == null ? null : data.optJSONArray("groups");
+        if (groups == null) return s;
+        for (int i = 0; i < groups.length(); i++) {
+            org.json.JSONObject g = groups.optJSONObject(i);
+            if (g == null) continue;
+            s.total++;
+            String status = g.optString("status", "");
+            String label = g.optString("label", g.optString("id", "?"));
+            int level = HealthSummaryPolicy.levelForStatus(status);
+            if (level == HealthSummaryPolicy.LEVEL_OK) {
+                s.ok++;
+            } else if (level == HealthSummaryPolicy.LEVEL_ERROR) {
+                s.bad++;
+                s.badLabels.add(label);
+            } else if (InstallStatusPolicy.INACTIVE.equals(status)) {
+                s.gated++;
+            } else if (level == HealthSummaryPolicy.LEVEL_WARN) {
+                s.degraded++;
+                s.degradedLabels.add(label);
+            }
+        }
+        return s;
+    }
+
+    private String formatShortList(java.util.List<String> items) {
+        if (items.isEmpty()) return "";
+        int limit = Math.min(items.size(), 3);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) sb.append("、");
+            sb.append(items.get(i));
+        }
+        if (items.size() > limit) {
+            sb.append(" ").append(getString(R.string.status_more_items, items.size()));
+        }
+        return sb.toString();
+    }
+
+    private String formatProcessCompact(ProcessStats s) {
+        if (!s.reported) return getString(R.string.status_proc_missing);
+        if (s.bad > 0) return getString(R.string.status_proc_issue, s.bad);
+        if (!s.alive) {
+            return s.total > 0
+                    ? getString(R.string.status_proc_offline, s.ok, s.total)
+                    : getString(R.string.status_proc_offline_short);
+        }
+        if (s.degraded > 0) return getString(R.string.status_proc_warn, s.degraded);
+        if (s.gated > 0) return getString(R.string.status_proc_gated, s.ok, s.gated);
+        return getString(R.string.status_proc_ok, s.ok, s.total);
+    }
+
+    private void renderHeroStatus(org.json.JSONObject launcherRecord, org.json.JSONObject systemRecord,
+                                  ProcessStats l, ProcessStats s) {
+        int totalGroups = l.total + s.total;
+        int totalOk = l.ok + s.ok;
+        int totalBad = l.bad + s.bad;
+        int totalDegraded = l.degraded + s.degraded;
+        int totalGated = l.gated + s.gated;
+
+        // Always keep collapsible row summary fresh and semantically colored.
+        if (!l.reported && !s.reported) {
+            healthToggleSummary.setText(R.string.details_health_subtitle_waiting);
+            healthToggleSummary.setTextColor(getColor(R.color.c17_text_secondary));
+        } else if (totalBad > 0) {
+            healthToggleSummary.setText(getString(R.string.details_health_subtitle_issue, totalBad));
+            healthToggleSummary.setTextColor(getColor(R.color.c17_error));
+        } else if (totalDegraded > 0) {
+            healthToggleSummary.setText(getString(R.string.details_health_subtitle_warn, totalDegraded));
+            healthToggleSummary.setTextColor(getColor(R.color.c17_warning));
+        } else if (!l.reported || !s.reported) {
+            healthToggleSummary.setText(R.string.status_proc_missing);
+            healthToggleSummary.setTextColor(getColor(R.color.c17_warning));
+        } else if (!l.alive || !s.alive) {
+            healthToggleSummary.setText(!l.alive && !s.alive
+                    ? R.string.status_proc_offline_short
+                    : !l.alive ? R.string.status_toggle_launcher_offline
+                    : R.string.status_toggle_system_offline);
+            healthToggleSummary.setTextColor(getColor(R.color.c17_warning));
+        } else {
+            healthToggleSummary.setText(getString(R.string.details_health_subtitle_ok, totalOk, totalGroups - totalGated));
+            healthToggleSummary.setTextColor(getColor(R.color.c17_success));
+        }
+
+        // Meta fixes line.
+        if (!l.reported && !s.reported) {
+            metaFixesStatus.setText(initialHealthCheckSettled
+                    ? getString(R.string.status_proc_missing)
+                    : getString(R.string.status_meta_fixes_waiting));
+            metaFixesStatus.setTextColor(getColor(initialHealthCheckSettled
+                    ? R.color.c17_error : R.color.c17_text_secondary));
+        } else if (l.reported && s.reported && l.alive && s.alive && totalBad == 0 && totalDegraded == 0) {
+            metaFixesStatus.setText(getString(R.string.status_meta_fixes_ok, l.ok, s.ok));
+            metaFixesStatus.setTextColor(getColor(R.color.c17_success));
+        } else {
+            metaFixesStatus.setText(getString(R.string.status_meta_fixes_partial,
+                    formatProcessCompact(l), formatProcessCompact(s)));
+            int colorRes = totalBad > 0 || !l.reported ? R.color.c17_error
+                    : (totalDegraded > 0 || !s.reported || !l.alive || !s.alive) ? R.color.c17_warning
+                    : R.color.c17_text_primary;
+            metaFixesStatus.setTextColor(getColor(colorRes));
+        }
+
+        boolean launcherMissing = findStockLauncher() == null;
+        if (launcherMissing) {
+            applyBadge(R.string.status_launcher_missing, R.drawable.bg_badge_warning,
+                    R.drawable.ic_info, R.color.c17_warning);
+            statusHeadline.setText(R.string.module_summary_missing);
+            statusActionBox.setVisibility(View.GONE);
+            return;
+        }
+
+        if (!l.reported && !s.reported && !initialHealthCheckSettled) {
+            applyBadge(R.string.status_checking, R.drawable.bg_badge_neutral,
+                    R.drawable.ic_info, R.color.c17_text_secondary);
+            statusHeadline.setText(R.string.status_summary_checking);
+            statusActionBox.setVisibility(View.GONE);
+            return;
+        }
+
+        if (!l.reported && !s.reported) {
+            applyBadge(R.string.status_inactive, R.drawable.bg_badge_error,
+                    R.drawable.ic_error, R.color.c17_error);
+            statusHeadline.setText(R.string.status_summary_inactive_both);
+            showStatusAction(getString(R.string.status_action_both), true);
+            return;
+        }
+
+        if (!l.reported) {
+            applyBadge(R.string.status_inactive, R.drawable.bg_badge_error,
+                    R.drawable.ic_error, R.color.c17_error);
+            statusHeadline.setText(R.string.status_summary_inactive_launcher);
+            showStatusAction(getString(R.string.status_action_launcher), true);
+            return;
+        }
+
+        if (!s.reported) {
+            applyBadge(R.string.status_warning, R.drawable.bg_badge_warning,
+                    R.drawable.ic_info, R.color.c17_warning);
+            statusHeadline.setText(R.string.status_summary_inactive_system);
+            showStatusAction(getString(R.string.status_action_system), false);
+            return;
+        }
+
+        if (totalBad > 0) {
+            java.util.List<String> allBad = new java.util.ArrayList<>(l.badLabels);
+            allBad.addAll(s.badLabels);
+            applyBadge(R.string.status_error, R.drawable.bg_badge_error,
+                    R.drawable.ic_error, R.color.c17_error);
+            statusHeadline.setText(getString(R.string.status_summary_issues, totalBad, formatShortList(allBad)));
+            showStatusAction(getString(R.string.status_action_issues), true);
+            return;
+        }
+
+        if (!l.alive || !s.alive) {
+            applyBadge(R.string.status_warning, R.drawable.bg_badge_warning,
+                    R.drawable.ic_info, R.color.c17_warning);
+            String msg = (!l.alive && !s.alive)
+                    ? getString(R.string.status_action_dead_both)
+                    : !l.alive
+                    ? getString(R.string.status_action_dead_launcher, l.ok, l.total)
+                    : getString(R.string.status_action_dead_system, s.ok, s.total);
+            statusHeadline.setText(msg);
+            statusActionBox.setVisibility(View.GONE);
+            return;
+        }
+
+        if (totalDegraded > 0) {
+            java.util.List<String> allDegraded = new java.util.ArrayList<>(l.degradedLabels);
+            allDegraded.addAll(s.degradedLabels);
+            applyBadge(R.string.status_warning, R.drawable.bg_badge_warning,
+                    R.drawable.ic_info, R.color.c17_warning);
+            statusHeadline.setText(getString(R.string.status_summary_degraded,
+                    totalDegraded, formatShortList(allDegraded)));
+            showStatusAction(getString(R.string.status_action_degraded), false);
+            return;
+        }
+
+        applyBadge(R.string.status_active, R.drawable.bg_badge,
+                R.drawable.ic_check, R.color.c17_success);
+        if (totalGated > 0) {
+            statusHeadline.setText(getString(R.string.status_summary_gated, totalGated));
+        } else {
+            statusHeadline.setText(R.string.status_summary_all_ok);
+        }
+        statusActionBox.setVisibility(View.GONE);
     }
 
     private String summarizeHealthRecord(String label, org.json.JSONObject rec) {
@@ -581,15 +892,36 @@ public final class SettingsActivity extends Activity {
                     : level == HealthSummaryPolicy.LEVEL_ERROR ? R.color.c17_error
                     : R.color.c17_text_secondary);
 
-            TextView row = new TextView(this);
-            row.setText("[" + zh + "] " + label + " (" + g.optInt("hooks", 0) + " hooks, "
+            TextView statusTag = new TextView(this);
+            statusTag.setText(zh);
+            statusTag.setTextSize(11f);
+            statusTag.setTextColor(color);
+            statusTag.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            statusTag.setPadding(dp(6), dp(2), dp(6), dp(2));
+            statusTag.setBackgroundResource(level == HealthSummaryPolicy.LEVEL_OK ? R.drawable.bg_badge
+                    : level == HealthSummaryPolicy.LEVEL_WARN ? R.drawable.bg_badge_warning
+                    : level == HealthSummaryPolicy.LEVEL_ERROR ? R.drawable.bg_badge_error
+                    : R.drawable.bg_badge_neutral);
+
+            TextView labelView = new TextView(this);
+            labelView.setText(label + " (" + g.optInt("hooks", 0) + " hooks, "
                     + g.optInt("attempts", 0) + "次)");
-            row.setTextSize(12.5f);
-            row.setTextColor(color);
+            labelView.setTextSize(12f);
+            labelView.setTextColor(getColor(R.color.c17_text_primary));
+            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            labelLp.setMargins(dp(8), 0, 0, 0);
+            labelView.setLayoutParams(labelLp);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rowLp.setMargins(0, dp(3), 0, 0);
+            rowLp.setMargins(0, dp(6), 0, dp(2));
             row.setLayoutParams(rowLp);
+            row.addView(statusTag);
+            row.addView(labelView);
             healthGroups.addView(row);
 
             String detail = g.optString("detail", "");
@@ -604,7 +936,7 @@ public final class SettingsActivity extends Activity {
                 detailView.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                dLp.setMargins(0, dp(1), 0, dp(3));
+                dLp.setMargins(dp(4), dp(2), 0, dp(4));
                 detailView.setLayoutParams(dLp);
                 healthGroups.addView(detailView);
             }
