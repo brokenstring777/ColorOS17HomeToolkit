@@ -34,7 +34,7 @@
     <string name="always_on_defer_home_surface">延迟显示桌面表面，消除返回桌面黑屏</string>
     <string name="always_on_keep_default_home">固化第三方默认桌面</string>
     <string name="always_on_niagara_a11y">Niagara 无障碍保活（需系统框架）</string>
-    <string name="always_on_skip_gestures">跳过全面屏手势返回桌面动画</string>
+    <string name="always_on_skip_gestures">全面屏全手势 iOS 27 弹簧、G-A 240ms 回桌、可选启动桥与双向可打断闭环</string>
     <string name="always_on_skip_buttons">跳过三键导航 Home 动画</string>
     <string name="logs_title">记录模块日志</string>
     <string name="logs_summary">开启后以 C17HomeToolkit 标签写入 LSPosed 日志，便于排查问题；关闭可减少日志噪音。切换即时生效，无需重启。</string>
@@ -51,7 +51,7 @@
     <string name="health_refresh">刷新</string>
     <string name="health_symbol_format">桌面 %1$s (%2$s) · 符号表 %3$s · 字符串符号非空 %4$d/%5$d · 功能分组自校验通过 %6$d/%7$d（非空覆盖率≠运行时匹配率，运行匹配以分组自校验为准）</string>
     <string name="health_loading">正在读取各进程 Hook 安装上报…</string>
-    <string name="health_scope_hint">说明：作用域中的「系统框架 (android)」在 LSPosed 2.x 数据库中记录为 system，属正常现象。框架侧分组的安装与变更需重启手机后生效；桌面侧分组在桌面进程重启后生效。</string>
+    <string name="health_scope_hint">说明：作用域中的「系统框架 (android)」在 LSPosed 2.x 数据库中记录为 system，属正常现象；Niagara Launcher (bitpit.launcher) 为默认不勾选的可选作用域，未勾选时保持零注入原生模式。框架侧分组的安装与变更需重启手机后生效；桌面侧分组在桌面进程重启后生效。</string>
     <string name="core_fix_note">常驻修复：返回桌面图层 setShow() 补齐、导航切换重建手势保留、桌面内 Home 动画修复。</string>
     <string name="settings_subtitle_compact">ColorOS 17 第三方桌面兼容修复 · 修复项默认自动生效</string>
     <string name="status_card_title">运行状态</string>

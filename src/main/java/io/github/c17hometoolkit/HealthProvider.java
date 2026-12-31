@@ -32,8 +32,9 @@ import java.util.concurrent.Executors;
 final class HealthProvider {
     static final String URI_AUTHORITY = "io.github.c17hometoolkit.settings";
     static final String METHOD_SNAPSHOT = "health_snapshot";
+    static final String METHOD_REPORT = "health_report";
 
-    private static final String[] LAUNCHER_PACKAGES = {"com.android.launcher", "com.oppo.launcher"};
+    private static final String[] LAUNCHER_PACKAGES = {"com.android.launcher", "com.oppo.launcher", LaunchBridgePolicy.NIAGARA_PKG};
     private static final int MAX_JSON_CHARS = 512 * 1024;
 
     private static final Map<String, Holder> HOLDERS = new HashMap<>();
@@ -47,6 +48,7 @@ final class HealthProvider {
         String json;
         String semanticJson;
         long updatedAt;
+        long lastReportedAt;
         IBinder binder;
         IBinder.DeathRecipient recipient;
         boolean linked;
@@ -67,7 +69,25 @@ final class HealthProvider {
     }
 
     static Bundle handleCall(Context context, String method) {
+        return handleCall(context, method, null);
+    }
+
+    static Bundle handleCall(Context context, String method, Bundle extras) {
         ensureInit(context);
+        if (METHOD_REPORT.equals(method)) {
+            // Direct Binder IPC push from HealthTracker (launcher / system_server / module itself).
+            int reportUid = Binder.getCallingUid();
+            if (!isAllowedCallerUid(reportUid, false)) return errorBundle("caller uid not allowed");
+            boolean stored = handleBroadcast(context, extras);
+            if (!stored) return errorBundle("report rejected or stale");
+            if (HookSettings.logsEnabled()) {
+                String pn = extras != null ? extras.getString("processName") : null;
+                android.util.Log.i("C17M1", "HEALTH_PROVIDER_STORE via=ipc proc=" + pn);
+            }
+            Bundle okReport = new Bundle();
+            okReport.putBoolean("ok", true);
+            return okReport;
+        }
         if (!METHOD_SNAPSHOT.equals(method)) {
             return errorBundle("unsupported health method: " + method);
         }
@@ -95,6 +115,11 @@ final class HealthProvider {
         } catch (JSONException e) {
             return errorBundle("snapshot json error");
         }
+        // Ensure disk health_snapshot.json reflects the exact latest in-memory state at query time
+        // (e.g. SettingsActivity refresh after ACTION_HEALTH_PING convergence).
+        synchronized (LOCK) {
+            persistNowLocked();
+        }
         Bundle result = new Bundle();
         result.putBoolean("ok", true);
         result.putString("snapshot", root.toString());
@@ -102,35 +127,41 @@ final class HealthProvider {
     }
 
     /** Called from HealthReportReceiver on a worker thread. */
-    static void handleBroadcast(Context context, Bundle extras) {
-        if (extras == null) return;
+    static boolean handleBroadcast(Context context, Bundle extras) {
+        if (extras == null) return false;
         ensureInit(context);
         String processKey = extras.getString("processName");
         String jsonText = extras.getString("json");
-        if (processKey == null || processKey.isEmpty() || processKey.length() > 128) return;
-        if (jsonText == null || jsonText.isEmpty() || jsonText.length() > MAX_JSON_CHARS) return;
+        if (processKey == null || processKey.isEmpty() || processKey.length() > 128) return false;
+        if (jsonText == null || jsonText.isEmpty() || jsonText.length() > MAX_JSON_CHARS) return false;
         JSONObject parsed;
         try {
             parsed = new JSONObject(jsonText);
             String role = parsed.optString("role", "");
-            if (!"launcher".equals(role) && !"system_server".equals(role)) return;
+            if (!"launcher".equals(role) && !"system_server".equals(role) && !"niagara".equals(role)) return false;
             JSONArray groups = parsed.optJSONArray("groups");
-            if (groups != null && groups.length() > 50) return;
+            if (groups != null && groups.length() > 50) return false;
         } catch (JSONException e) {
-            return;
+            return false;
         }
         if ("system_server".equals(parsed.optString("role", ""))) {
             processKey = "system_server";
         }
+        long reportedAt = parsed.optLong("reportedAt", 0L);
         String rawJson = parsed.toString();
         parsed.remove("reportedAt");
         String semanticJson = parsed.toString();
-        storeReport(processKey, rawJson, semanticJson, extras.getBinder("alive"));
+        return storeReport(processKey, rawJson, semanticJson, extras.getBinder("alive"), reportedAt);
     }
 
-    private static void storeReport(String processKey, String jsonText, String semanticJson, IBinder binderToken) {
+    private static boolean storeReport(String processKey, String jsonText, String semanticJson,
+                                       IBinder binderToken, long reportedAt) {
         synchronized (LOCK) {
             Holder h = HOLDERS.get(processKey);
+            // Reject stale deferred broadcast replays arriving after a newer provider IPC report.
+            if (h != null && reportedAt > 0L && h.lastReportedAt > 0L && reportedAt < h.lastReportedAt) {
+                return false;
+            }
             boolean isNew = false;
             if (h == null) {
                 h = new Holder();
@@ -156,9 +187,11 @@ final class HealthProvider {
             h.json = jsonText;
             h.semanticJson = semanticJson;
             h.updatedAt = System.currentTimeMillis();
+            if (reportedAt > h.lastReportedAt) h.lastReportedAt = reportedAt;
             if (contentChanged) {
                 persistAsyncLocked();
             }
+            return true;
         }
     }
 
@@ -246,13 +279,14 @@ final class HealthProvider {
         if (snapshot && (uid == 0 || uid == 2000)) return true;
         Context ctx = appContextRef;
         if (ctx != null) {
-            try {
-                PackageManager pm = ctx.getPackageManager();
-                for (String pkg : LAUNCHER_PACKAGES) {
+            PackageManager pm = ctx.getPackageManager();
+            for (String pkg : LAUNCHER_PACKAGES) {
+                try {
                     ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
                     if (info != null && info.uid == uid) return true;
+                } catch (Throwable ignored) {
+                    // Missing optional package (e.g. com.oppo.launcher) must not skip later entries.
                 }
-            } catch (Throwable ignored) {
             }
         }
         return false;
@@ -263,6 +297,38 @@ final class HealthProvider {
         b.putBoolean("ok", false);
         b.putString("error", msg);
         return b;
+    }
+
+    private static void persistNowLocked() {
+        if (stateFile == null) return;
+        byte[] payload;
+        try {
+            JSONObject root = new JSONObject();
+            JSONObject recs = new JSONObject();
+            root.put("savedAt", System.currentTimeMillis());
+            for (Map.Entry<String, Holder> e : HOLDERS.entrySet()) {
+                JSONObject entry = new JSONObject();
+                entry.put("updatedAt", e.getValue().updatedAt);
+                entry.put("data", new JSONObject(e.getValue().json));
+                recs.put(e.getKey(), entry);
+            }
+            root.put("records", recs);
+            payload = root.toString().getBytes(StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return;
+        }
+        AtomicFile atomicFile = new AtomicFile(stateFile);
+        FileOutputStream out = null;
+        try {
+            out = atomicFile.startWrite();
+            out.write(payload);
+            out.flush();
+            atomicFile.finishWrite(out);
+        } catch (Throwable t) {
+            if (out != null) {
+                try { atomicFile.failWrite(out); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static void persistAsyncLocked() {

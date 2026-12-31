@@ -125,6 +125,26 @@ public final class GncBridgePolicyTest {
         GncBridgePolicy.Decision ub2 = unboundChain.beginGesture(4530L, 250L);
         check(!ub2.flushPrevious, "unbound previous session must not flush");
 
+        // Early release on valid reply + accepted icon rect (prevents static launcher-side icon pin).
+        GncBridgePolicy early = new GncBridgePolicy();
+        check(!early.shouldReleaseOnReply(true, true), "inactive session must not early-release");
+        early.beginGesture(1500L, 250L);
+        early.bindFactory(true);
+        check(!early.shouldReleaseOnReply(false, true), "invalid callback must not early-release");
+        check(!early.shouldReleaseOnReply(true, false), "missing icon rect must not early-release");
+        early.noteReply(true);
+        check(early.shouldReleaseOnReply(true, true), "valid reply with icon rect must early-release");
+        early.markCallbackSent();
+        check(!early.shouldReleaseOnReply(true, true), "duplicate reply must not early-release twice");
+        check(early.isSessionActive(1550L), "session stays active for spring retarget and alpha envelope after early release");
+        GncBridgePolicy.Decision earlyTout = early.onTimeout(early.timeoutAtMs());
+        check(!earlyTout.sendCurrent && !earlyTout.showHomeFallback, "timeout after early release is a no-op");
+        early.beginGesture(1600L, 250L);
+        early.bindFactory(true);
+        early.noteReply(true);
+        early.markCallbackSent();
+        check(!early.beginGesture(1680L, 250L).flushPrevious, "chained swipe after early release must not flush twice");
+
         // Aborted gesture is immediately inactive.
         GncBridgePolicy noFactory = new GncBridgePolicy();
         noFactory.beginGesture(5000L, 250L);

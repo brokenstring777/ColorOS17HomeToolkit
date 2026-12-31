@@ -23,6 +23,18 @@ public final class HealthSummaryPolicy {
         return LEVEL_NEUTRAL;
     }
 
+    /**
+     * True while the UI should display a neutral checking/reconnecting transition instead of
+     * flashing a stale offline warning on cold start. Disk-loaded snapshots start with alive=false
+     * until hooked processes reply to the initial health ping.
+     */
+    public static boolean isWaitingForLiveCheck(boolean settled, boolean launcherReported,
+                                                boolean launcherAlive, boolean systemReported,
+                                                boolean systemAlive) {
+        if (settled) return false;
+        return !launcherReported || !launcherAlive || !systemReported || !systemAlive;
+    }
+
     /** One-line summary for a hooked process such as launcher or system_server. */
     public static String summarizeProcess(String roleLabel, boolean reported, boolean alive,
                                           List<String> statuses) {

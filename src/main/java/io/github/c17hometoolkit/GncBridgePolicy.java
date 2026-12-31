@@ -185,9 +185,19 @@ final class GncBridgePolicy {
         return replyReady;
     }
 
-    /** Marks callback as sent by the caller (finish window or chain flush); idempotent. */
+    /** Marks callback as sent by the caller (early reply, finish window, or chain flush); idempotent. */
     void markCallbackSent() {
         callbackSent = true;
+    }
+
+    /**
+     * True when finish_callback should be released immediately on launcher reply (both a valid
+     * replyTo callback and an accepted icon rect are present). On OplusLauncher S3=false, ip3.x
+     * (SurfaceControl) is never driven, so holding finish_callback until the finish window leaves
+     * a static launcher-side icon overlay pinned at rest while the home list animates underneath.
+     */
+    boolean shouldReleaseOnReply(boolean validCallback, boolean hasAcceptedRect) {
+        return active && !callbackSent && validCallback && hasAcceptedRect;
     }
 
     boolean isCallbackSent() {

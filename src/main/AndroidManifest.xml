@@ -1,13 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.c17hometoolkit"
-    android:versionCode="26"
-    android:versionName="1.8.7-c17.6.4">
+    android:versionCode="28"
+    android:versionName="1.9.0-c17.6.4">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
 
     <queries>
         <package android:name="com.android.launcher" />
         <package android:name="com.oppo.launcher" />
+        <package android:name="bitpit.launcher" />
     </queries>
 
     <application

@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ColorOS 17 Home Toolkit</string>
-    <string name="module_description">Small-window / split-screen gestures, seamless landscape small-window transitions, and Niagara accessibility keep-alive for third-party launchers (e.g. Niagara) on ColorOS 17 (OplusLauncher 17.5.5)</string>
-    <string name="settings_subtitle">Compatibility fixes for third-party launchers on OplusLauncher 17.5.5 (PJZ110 / ColorOS 17). Fixes are enabled by default and need no per-item configuration.</string>
+    <string name="module_description">Full-screen gesture springs, launch bridge (optional Niagara scope), bidirectional interrupt handover, small-window / split-screen gestures, and Niagara accessibility keep-alive on ColorOS 17 (OplusLauncher 17.6.4 / 17.5.5)</string>
+    <string name="settings_subtitle">Compatibility fixes for third-party launchers on ColorOS 17 (OplusLauncher 17.6.4 / 17.5.5). Fixes are enabled by default and need no per-item configuration.</string>
     <string name="module_status_title">Module status</string>
     <string name="module_detected">Installed</string>
     <string name="module_launcher_missing">No system launcher</string>
     <string name="module_summary">Detected %1$s %2$s (%3$s).</string>
     <string name="module_summary_missing">Neither com.android.launcher nor com.oppo.launcher was detected. Style switching and launcher reload require the system launcher.</string>
-    <string name="module_version_mismatch">The detected system launcher is %1$s (%2$s), not the verified 17.5.5 (170050005). Features may vary with this version difference; please include diagnostics in feedback.</string>
+    <string name="module_version_mismatch">The detected system launcher is %1$s (%2$s), outside verified 17.5.5 (170050005) / 17.6.4 (170060004). Each fix group checks its own structure before installing; inspect Hook health details below.</string>
     <string name="lsposed_notice">Installed does not mean active. Enable this module in LSPosed, select both the system launcher and System Framework (android), then reboot. Framework-side fixes load only after a reboot.</string>
     <string name="recents_title">Recents style</string>
     <string name="recents_current">Current setting: %1$s</string>
@@ -34,7 +34,7 @@
     <string name="always_on_defer_home_surface">Deferred home surface display to prevent a black screen when returning home</string>
     <string name="always_on_keep_default_home">Pin third-party default launcher</string>
     <string name="always_on_niagara_a11y">Niagara accessibility keep-alive (requires system framework)</string>
-    <string name="always_on_skip_gestures">Skip full-screen gesture return-to-home animation</string>
+    <string name="always_on_skip_gestures">Full-screen iOS 27 springs, G-A 240ms home return, optional launch bridge &amp; interruptible handover</string>
     <string name="always_on_skip_buttons">Skip 3-button navigation Home animation</string>
     <string name="logs_title">Record module logs</string>
     <string name="logs_summary">When on, module output is written to the LSPosed log under the C17HomeToolkit tag for troubleshooting; turn it off to reduce log noise. Applies immediately without a reboot.</string>
@@ -51,7 +51,7 @@
     <string name="health_refresh">Refresh</string>
     <string name="health_symbol_format">Launcher %1$s (%2$s) · Table %3$s · Non-empty symbols %4$d/%5$d · Verified groups %6$d/%7$d</string>
     <string name="health_loading">Reading Hook install reports…</string>
-    <string name="health_scope_hint">Note: System Framework (android) is stored as system in LSPosed 2.x database, which is normal. Framework fixes apply after reboot; launcher fixes apply after launcher restart.</string>
+    <string name="health_scope_hint">Note: System Framework (android) is stored as system in LSPosed 2.x database, which is normal. Niagara Launcher (bitpit.launcher) is an optional scope unchecked by default (graceful zero-injection native fallback). Framework fixes apply after reboot; launcher fixes apply after launcher restart.</string>
     <string name="core_fix_note">Persistent fixes: home-layer setShow() completion, gesture retention across navigation-switch rebuild, and in-launcher Home animation fix.</string>
     <string name="settings_subtitle_compact">ColorOS 17 third-party launcher compatibility fixes · Enabled automatically</string>
     <string name="status_card_title">Status</string>

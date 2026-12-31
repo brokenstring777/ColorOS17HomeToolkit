@@ -106,3 +106,35 @@ cd ..
    - **L1 缓存**：读取 `<launcher files>/c17_sym_cache/symbols_<versionCode>.cache`，校验魔数、`schema=1`、versionCode 与 APK SHA-256；每个缓存值在采纳前都重新过 `SymbolShape` 检查（防脏缓存/投毒）。写入使用 `.tmp` + fsync + rename 原子替换并保留 `.bak`，最多保留 4 个缓存文件。
    - **纯反射探测（SymbolProbePolicy）**：在规则 owner 及父类链（不含 `java.lang.Object`）上收集匹配成员名并集，**仅当搜索在预算（600 类 / 1500ms）内完整结束且候选唯一时才采纳**。多候选记 `AMBIGUOUS(n)`、零候选记 `NOT_FOUND`、超预算记 `BUDGET_EXCEEDED`，绝不取第一个猜测；纯 CLASS 规则（仅靠 `isInterface` 布尔条件）不由运行时盲猜。
    - **兜底**：补缺后仍未通过的键保持原值，交由各 Hook 组自校验失败回滚/降级，`HealthTracker` 记录 `symbolSourceCounts`（BUILTIN/CACHE/PROBE/FAILED/NULL）和精确失败键及原因。
+
+---
+
+## 4. `v1.9.0` 独立符号自检架构（`GestureBridgeSymbols` / `NiagaraLaunchSymbols`）
+
+> **核心契约不变**：`LauncherSymbols.java` 的 **152 个字符串符号契约保持字节级不动**，绝不向其中追加 `v1.9.0` 弹簧/启动桥/打断交接字段，以确保 `tools/find_launcher_symbols.py --verify` 持续兼容。
+
+### 4.1 独立分层自检
+
+| 自检类 | 作用域进程 | 职责 | 失败行为 |
+| :--- | :--- | :--- | :--- |
+| `GncBridgeSymbols.java` | `com.android.launcher` | 基础 GNC 桥形状门控（限定 `OplusLauncher 17.6.4` / `170060004`） | 仅 `l_gnc_finish_bridge` 置 `INACTIVE` |
+| `GestureBridgeSymbols.java` | `com.android.launcher` | `resolve`（M1 6 通道弹簧/被动速度/`lp3.T3`/`uoa.i`）、`resolveGate2`（M2 `OverScroller` 与 `er7.g1()`）、`resolveLaunchBridge`（M3 路线 A + `ck2` + `TransitionInfo`）、`resolveInterruptHandover`（M4 `ck2.g` + `h99.a` + 可选 `m2b.d`）四段独立反射校验 | 对应功能组单独 `INACTIVE`，互不牵连，不影响基础桥与 17 组旧修复 |
+| `NiagaraLaunchSymbols.java` | `bitpit.launcher`（可选） | 按 `versionCode` 精确签名校验（当前已验证 `1.16.44` / `1651`），未知版本仅在结构唯一且无歧义时回退匹配 | `n_launch_bridge` 安全置 `INACTIVE`，Niagara 100% 退回原生启动 |
+
+### 4.2 `OplusLauncher 17.6.4`（`170060004`）新增关键符号清单
+
+| 子系统 | 类 / 混淆名 | 字段 / 方法与类型 | 迁移关键红线 |
+| :--- | :--- | :--- | :--- |
+| **闭式弹簧内核** | `ck2`（`CustomRectFSpringAnim`） | 刚度 `float`: `l`(X), `t`(Y), `B`(W), `L`(Ratio), `T`(Radius), `b0`(Alpha), `k0`(Rotate)<br>阻尼 `float`: `m`(X), `u`(Y), `C`(W), `M`(Ratio), `U`(Radius), `c0`(Alpha), `l0`(Rotate)<br>标志 `boolean`: `W0`/`H0`；枚举 `v0`(`AnimationType.c`)； Rect `d`/`e`/`y0`；速度 `k/s/A/S`；锚点 `q0`；取消标志 `D0`<br>方法：`C(FFFF)V`、`D()V`、`E()V`、`G(RectF,F)V`、`H()V`、`A(F)V`、`w(F)V`、`b(uj2)`、`g(RectF,F,F,RotationConversion,Z,Z,Z,Z)->ck2` | **严禁调 `ck2.z()`**（会除缩放系数平方）；`ck2.C` 入参单位是 **`px/ms`**（内部 `×1000f`）；调 `ck2.H()` 后严禁再调会重置槽位的 `ck2.E()` |
+| **被动速度源** | `lra` / `SwipeToHomeAnimRunner$Params` | `lra.e()Z`（`ip3` 继承，恒 `false`）、`Params.getVelocityPxPerMs() -> PointF`、`i3.R(TouchInteractionService, InputEvent)Z` | **严禁强改 `lra.e()` 返回 `true`**（否则 `$7.onUpdate` 空指针崩溃），仅做被动预绑定与速度缓存 |
+| **回桌与桌面矩阵** | `SwipeToHomeAnimCreator$Companion$buildSpringAnimation$7` / `lp3` / `uoa` / `vc9` | `$7.$appWindowFullScreenRectF`、`$appCurDisplayWindowRectF`（`RectF`）；`lp3.T3`（`Matrix`）；`uoa.i(Matrix)`、`uoa.n(Rect)`、`uoa.e(FF)V`、`uoa.d(F)`；`vc9.a`(`taskId`)、`vc9.d`(`SurfaceControl`)、`vc9.i`(`Rect`)、`vc9.s`(`activityType`，`2=HOME`) | `lp3.T3` 呼吸缩放会话结束/异常必须复位 `1.0f`（v1.9.0 M5-fix 起运行时锁定 `1.0f` 原比例，防壁纸遮罩露边割裂） |
+| **Gate 2 G-A** | `com.oplus.quickstep.views.a` / `OverScroller` / `er7` | `views.a.F`（`OverScroller`）、`OverScroller.mScroller`（`SplineOverScroller`）：`mState`/`mDuration`/`mSplineDuration`/`mStartTime`/`mFinished`；自然完成观测 `er7.g1()V` | 仅在竖屏普通回桌且 `mState==0 && oldDur>240ms` 时缩至 `240ms` 并平移 `mStartTime`；**严禁硬写 bit 128 或 `abortAnimation()`** |
+| **特权启动与交接** | `GridCustomizationsProvider` / `TransitionInfo` / `h99` / `g99` / `m2b` / `hc7` | `GridCustomizationsProvider.call(String,String,Bundle)`；`TransitionInfo.getType()/getFlags()/releaseAllSurfaces()`；`RotationConversion.r(NONE)`；`h99.a(g99,vc9[],int,voa,n6c,RectF,Z,RectF,vc9)`；`g99.a`(scale)、`g99.j`(radius)；可选 `m2b.d(uoa,vc9,zhb)`、`m2b.l()F`、`hc7.s`(`RectF`) | `type=1021` / `flags&128` 必须严格遵守 `rc9.txt`（仅 `mergeT.close()` + `releaseAllSurfaces()`，**禁 `apply(mergeT)`、禁调 `mergeCb`、禁复位 `openLeash`**）；所有退出路径必须调 `releaseAllSurfaces()` 防 `Transition Root` 泄漏 |
+| **Niagara 委托端** | `bitpit.launcher 1.16.44`（`1651`） | `b.FF22sm4C9o8GGgfGPbW0XWNSzGy.fkOWlsUwN6R0Gt77(?,View,?,Bundle)`、父类 `b.JLD4nEwpK8SsCEzlCsJJDQ7eaMR5.QgwtZzVovWNWr3OAZ7b`（`isIntent`）、`SIjDywJS0rt4jL`（lazy Intent）、`y5OW96mwTmPlqtf`（`ComponentKey`）、`b.M7kHSCzj1O8JORUZUGTUuq8Rnz.pXuGl64NOUVIFwsDPnbqp`（`Context` hint） | 升级 Niagara 后先跑结构验证，若变化只更新 `NiagaraLaunchSymbols.KNOWN_TABLES` |
+
+### 4.3 后续 OTA 迁移清单
+
+1. 先按第 2 节用 `tools/find_launcher_symbols.py --verify` 校验 `LauncherSymbols.java`（152 字段保持契约不变）。
+2. 在新版本反汇编中逐项核对 `GestureBridgeSymbols` 四组字段与签名；确认无误后再扩充 `GncBridgeSymbols.isSupportedVersion(versionCode)`。
+3. 若 `bitpit.launcher` 升级且 `n_launch_bridge` 上报 `INACTIVE`，用目标版本 DEX 核对 4 参 `(?, View, ?, Bundle) -> void` 启动入口、`isIntent`、`lazy Intent`、`ComponentKey` 并追加至 `NiagaraLaunchSymbols.KNOWN_TABLES`。
+4. 每次迁移后跑通全部 **31 组**宿主单测 + `build.ps1` + PJZ110 真机场景 A/B/C 与 `Transition Root` 归零验证（确认 `C17M3Icon=0`、`Transition Root: Task=0`）。

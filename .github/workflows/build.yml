@@ -40,6 +40,9 @@ jobs:
             src/main/java/io/github/c17hometoolkit/*Policy.java \
             src/main/java/io/github/c17hometoolkit/RecentsStyle.java \
             src/main/java/io/github/c17hometoolkit/LauncherSymbols.java \
+            src/main/java/io/github/c17hometoolkit/ClosedFormSpring.java \
+            src/main/java/io/github/c17hometoolkit/Ios27SpringSpec.java \
+            src/main/java/io/github/c17hometoolkit/GestureCircuitBreakerStore.java \
             tests/*.java
           for f in tests/*.java; do
             cls="io.github.c17hometoolkit.$(basename "$f" .java)"

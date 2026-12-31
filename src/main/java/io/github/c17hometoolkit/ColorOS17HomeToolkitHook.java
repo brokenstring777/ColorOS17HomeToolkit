@@ -28,6 +28,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -44,7 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ColorOS17HomeToolkitHook extends XposedModule {
     private static final String TAG = "C17HomeToolkit: ";
     /** Bumped whenever the hook set changes; appears in every install log line. */
-    private static final String API_TAG = "v1.8.5 ";
+    private static final String API_TAG = "v1.9.0 ";
     /** Stock OplusLauncher package names across ColorOS builds. */
     private static final String[] TARGET_PACKAGES = {DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT};
     private static final String PANEL_TAG = "c17_injected_multi_trigger_panel";
@@ -98,6 +99,23 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
         String packageName = param.getPackageName();
         if ("android".equals(packageName)) return;
         String processName = param.getApplicationInfo() != null ? param.getApplicationInfo().processName : null;
+        if (LaunchBridgePolicy.NIAGARA_PKG.equals(packageName)) {
+            if (!packageName.equals(processName)) return;
+            final ClassLoader niagaraLoader = param.getClassLoader();
+            final AtomicBoolean niagaraInstalled = new AtomicBoolean(false);
+            XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam attachParam) {
+                    if (!niagaraInstalled.compareAndSet(false, true)) return;
+                    Application app = (Application) attachParam.thisObject;
+                    HealthTracker.attachContext(app, "niagara");
+                    HookInstall.runGroup(NiagaraLaunchBridgeHook.GROUP_ID,
+                            NiagaraLaunchBridgeHook.GROUP_LABEL, 1,
+                            () -> NiagaraLaunchBridgeHook.install(app, niagaraLoader));
+                }
+            });
+            return;
+        }
         if (!isTargetPackage(packageName) || !packageName.equals(processName)) {
             return;
         }
@@ -205,6 +223,8 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                         }
                         installLandscapeFloatingHomeDeferHook(loader, symbols);
                     });
+            HookInstall.runGroup("l_autopip_float_home", "自动画中画切小窗补拉桌面", 1,
+                    () -> installAutoPipFloatingHomeHook(loader, symbols));
             HookInstall.runGroup("l_trigger_panel", "触发器面板绑定与注入", 1,
                     () -> installTriggerPanelHook(loader, symbols));
             HookInstall.runGroup("l_surface", "回桌面底层 Surface 可见性", 3,
@@ -218,8 +238,25 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
             HookInstall.runGroup("l_gesture_anim", "手势回桌面动画补齐与防闪", 2,
                     () -> installGestureAnimationHook(loader, symbols));
             boolean gncBridgeInstalled = HookInstall.runGroup("l_gnc_finish_bridge", "GNC 回桌面弹簧重定向与收尾", 3,
-                    () -> GncFinishBridge.install(app, loader, symbols, activeVersionCode));
-            GncFinishBridge.setInstalled(gncBridgeInstalled);
+                    () -> GestureDirectorBridge.install(app, loader, symbols, activeVersionCode));
+            GestureDirectorBridge.setInstalled(gncBridgeInstalled);
+            boolean gestureEnhanceInstalled = HookInstall.runGroup("l_gesture_director_enhance",
+                    "iOS27 竖屏回桌弹簧与桌面呼吸增强", 4,
+                    () -> GestureDirectorBridge.installEnhanced(app, loader, symbols, activeVersionCode));
+            GestureDirectorBridge.setEnhancedGroupInstalled(gestureEnhanceInstalled);
+            boolean fullTuningInstalled = HookInstall.runGroup("l_full_gesture_tuning",
+                    "全面屏全手势协同与 Gate 2 优化", 1,
+                    () -> FullGestureTuningHook.install(loader, symbols, activeVersionCode));
+            FullGestureTuningHook.setInstalled(fullTuningInstalled);
+            HookInstall.runGroup(PrivilegedLaunchRunner.GROUP_ID,
+                    PrivilegedLaunchRunner.GROUP_LABEL, 1,
+                    () -> PrivilegedLaunchRunner.install(app, loader, symbols, activeVersionCode));
+            HookInstall.runGroup(InterruptHandoverAdapter.GROUP_ID,
+                    InterruptHandoverAdapter.GROUP_LABEL, 1,
+                    () -> InterruptHandoverAdapter.install(loader, symbols, activeVersionCode));
+            HookInstall.runGroup(DualFlexibleSpreadHook.GROUP_ID,
+                    DualFlexibleSpreadHook.GROUP_LABEL, 1,
+                    () -> DualFlexibleSpreadHook.install(loader, symbols));
 
             if (!HealthTracker.hasUnsettledGroups()) {
                 launcherAllSettled = true;
@@ -488,13 +525,15 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                     if (param.hasThrowable() || failed.get()) return;
                     try {
                         Object props = param.args[0];
-                        if (GncFinishBridge.isGncSessionActiveFor(param.thisObject)) {
+                        GestureDirectorBridge.resetHomeScaleIfNeeded(param.thisObject, props, param.args);
+                        if (GestureDirectorBridge.isGncSessionActiveFor(param.thisObject)) {
                             Runnable stale;
                             synchronized (pendingShow) {
                                 stale = pendingShow.remove(param.thisObject);
                             }
                             if (stale != null) mainHandler.removeCallbacks(stale);
-                            GncFinishBridge.noteHomeLeash(param.thisObject, props, show);
+                            GestureDirectorBridge.noteHomeLeash(param.thisObject, props, show);
+                            GestureDirectorBridge.onHomeL2After(param.thisObject, props, param.args);
                             show.invoke(props);
                             return;
                         }
@@ -845,6 +884,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
 
             Handler mainHandler = new Handler(Looper.getMainLooper());
             WeakHashMap<Object, Runnable> pendingLandscapeFinishes = new WeakHashMap<>();
+            WeakHashMap<Object, Runnable> pendingLandscapeTimeouts = new WeakHashMap<>();
 
             AtomicBoolean failed = new AtomicBoolean();
             HookInstall.track(XposedBridge.hookMethod(animate, new XC_MethodHook() {
@@ -866,35 +906,42 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
 
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (failed.get() || !HookSettings.skipGestures()
-                            || !fallback.isInstance(param.thisObject)
-                            || !"HOME".equals(String.valueOf(param.args[4]))) return;
+                    if (failed.get() || !fallback.isInstance(param.thisObject)) return;
                     try {
+                        int triggerType = triggerSelectedTypeField.getInt(param.thisObject);
+                        boolean inSelected = isInSelectedField != null && isInSelectedField.getBoolean(null);
+                        Object deviceForDispatch = deviceField.get(param.thisObject);
+                        boolean gestural = deviceForDispatch != null
+                                && Boolean.TRUE.equals(isFullyGestural.invoke(deviceForDispatch));
+                        FullGestureTuningHook.onBeforeD0Dispatch(
+                                param.thisObject, param.args, true, triggerType, inSelected, gestural);
+
+                        if (!HookSettings.skipGestures() || !"HOME".equals(String.valueOf(param.args[4]))) return;
                         // NEVER skip when user selected floating window / split screen / capsule!
-                        if (triggerSelectedTypeField.getInt(param.thisObject) != 0) return;
-                        if (isInSelectedField != null && isInSelectedField.getBoolean(null)) return;
-                        Object device = deviceField.get(param.thisObject);
-                        if (device == null || !Boolean.TRUE.equals(isFullyGestural.invoke(device))) return;
-                        boolean landscape = HookSettings.fixLandscape() && isLandscapeSwipe(param.thisObject, device);
+                        if (triggerType != 0 || inSelected) return;
+                        if (!gestural) return;
+                        boolean landscape = HookSettings.fixLandscape() && isLandscapeSwipe(param.thisObject, deviceForDispatch);
                         param.setObjectExtra("skipHome", true);
                         param.setObjectExtra("landscapeHome", landscape);
                         // In landscape, keep a brief hold (160ms) until Niagara's Home leash arrives in io3.y1,
                         // preventing a snap-back flicker to the landscape app before rotation completes.
-                        boolean gncBridge = !landscape && GncFinishBridge.shouldBridge(
+                        boolean gncBridge = !landscape && GestureDirectorBridge.shouldBridge(
                                 fallback.isInstance(param.thisObject), true, false,
-                                triggerSelectedTypeField.getInt(param.thisObject),
-                                isInSelectedField != null && isInSelectedField.getBoolean(null),
-                                true);
+                                triggerType, inSelected, true);
                         if (gncBridge) {
                             // Unpress D0: keep stock duration (250ms) and stock endRunningWindowAnim finish.
-                            // GncFinishBridge retargets the running rect spring to Niagara's icon rect and sends
+                            // GestureDirectorBridge retargets the running rect spring to Niagara's icon rect and sends
                             // finish_callback once; clearing skipHome keeps afterHookedMethod from finishing early.
                             param.setObjectExtra("skipHome", false);
                             param.setObjectExtra("gncBridgeHome", Boolean.TRUE);
-                            GncFinishBridge.onBeforeD0(param.thisObject, (Long) param.args[2]);
+                            GestureDirectorBridge.onBeforeD0(param.thisObject, (Long) param.args[2]);
                             return;
                         }
-                        param.args[2] = landscape ? 160L : 0L;
+                        param.args[2] = landscape ? FullGestureTuningPolicy.LANDSCAPE_D0_DURATION_MS : 0L;
+                        if (landscape) {
+                            FullGestureTuningHook.maybeTuneLandscapeExitD0(
+                                    param.args, true, true, triggerType, inSelected, true);
+                        }
                     } catch (Throwable error) {
                         reportFailure(failed, "gesture animation", error);
                     }
@@ -903,7 +950,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (Boolean.TRUE.equals(param.getObjectExtra("gncBridgeHome"))) {
-                        GncFinishBridge.onAfterD0(param.thisObject, param.hasThrowable());
+                        GestureDirectorBridge.onAfterD0(param.thisObject, param.hasThrowable());
                         return;
                     }
                     if (param.hasThrowable() || !Boolean.TRUE.equals(param.getObjectExtra("skipHome"))) return;
@@ -911,26 +958,38 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                         Object handler = param.thisObject;
                         boolean landscape = Boolean.TRUE.equals(param.getObjectExtra("landscapeHome"));
                         if (landscape && pendingHomeFactoryField.get(handler) != null) {
-                            Runnable fallbackFinish = () -> {
+                            final AtomicBoolean finishOnceFlag = new AtomicBoolean(false);
+                            final Runnable[] timeoutHolder = new Runnable[1];
+                            final Runnable finishOnce = () -> {
+                                if (!finishOnceFlag.compareAndSet(false, true)) return;
                                 synchronized (pendingLandscapeFinishes) {
-                                    if (pendingLandscapeFinishes.remove(handler) == null) return;
+                                    pendingLandscapeFinishes.remove(handler);
+                                    pendingLandscapeTimeouts.remove(handler);
                                 }
+                                if (timeoutHolder[0] != null) mainHandler.removeCallbacks(timeoutHolder[0]);
                                 try {
                                     Animator parallel = (Animator) parallelField.get(handler);
                                     finish.invoke(handler, false);
                                     if (parallel != null && parallel.isStarted()) {
                                         parallel.end();
                                     }
-                                    HookSettings.log(TAG + "completed landscape gesture Home animation (timeout)");
+                                    HookSettings.log(TAG + "completed landscape gesture Home animation");
                                 } catch (Throwable error) {
                                     reportFailure(failed, "gesture animation", error);
                                 }
                             };
+                            timeoutHolder[0] = () -> {
+                                if (finishOnceFlag.get()) return;
+                                HookSettings.log(TAG + "completed landscape gesture Home animation (timeout)");
+                                finishOnce.run();
+                            };
                             synchronized (pendingLandscapeFinishes) {
-                                Runnable prev = pendingLandscapeFinishes.put(handler, fallbackFinish);
-                                if (prev != null) mainHandler.removeCallbacks(prev);
+                                pendingLandscapeFinishes.put(handler, finishOnce);
+                                Runnable prevTimeout = pendingLandscapeTimeouts.put(handler, timeoutHolder[0]);
+                                if (prevTimeout != null) mainHandler.removeCallbacks(prevTimeout);
                             }
-                            mainHandler.postDelayed(fallbackFinish, 220L);
+                            mainHandler.postDelayed(timeoutHolder[0],
+                                    FullGestureTuningPolicy.LANDSCAPE_EXIT_FALLBACK_TIMEOUT_MS);
                             return;
                         }
                         Animator parallel = (Animator) parallelField.get(handler);
@@ -964,13 +1023,11 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                             pending = pendingLandscapeFinishes.remove(handler);
                         }
                         if (pending == null) return;
-                        mainHandler.removeCallbacks(pending);
-                        Animator parallel = (Animator) parallelField.get(handler);
-                        finish.invoke(handler, false);
-                        if (parallel != null && parallel.isStarted()) {
-                            parallel.end();
-                        }
-                        HookSettings.log(TAG + "completed landscape gesture Home animation after Home appeared");
+                        int triggerType = triggerSelectedTypeField.getInt(handler);
+                        boolean inSelected = isInSelectedField != null && isInSelectedField.getBoolean(null);
+                        FullGestureTuningHook.scheduleLandscapeVsyncFinish(
+                                mainHandler, pending, first, triggerType, inSelected);
+                        HookSettings.log(TAG + "scheduled landscape gesture Home finish after Home appeared");
                     } catch (Throwable error) {
                         reportFailure(failed, "gesture animation", error);
                     }
@@ -1372,6 +1429,75 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
         }
     }
 
+    /**
+     * Hook 7c: Force third-party Home launch in FallbackSwipeHandler.q when an auto-PiP app
+     * (PictureInPictureParams.isAutoEnterEnabled() == true, e.g. playing YouTube video) enters
+     * a floating window or split-screen trigger target.
+     */
+    private static void installAutoPipFloatingHomeHook(ClassLoader loader, LauncherSymbols symbols) {
+        try {
+            Class<?> fallback = XposedHelpers.findClass(symbols.fallbackSwipeClass, loader);
+            Class<?> swipeBase = XposedHelpers.findClass(symbols.swipeHandlerClass, loader);
+            Class<?> targetClass = XposedHelpers.findClass(symbols.remoteTargetClass, loader);
+            Field triggerSelectedTypeField = XposedHelpers.findField(swipeBase, symbols.triggerSelectedTypeField);
+            if (triggerSelectedTypeField.getType() != int.class || Modifier.isStatic(triggerSelectedTypeField.getModifiers())) {
+                throw new IllegalStateException("autopip hook selectedType field mismatch");
+            }
+            Field isInSelectedField = (LauncherSymbols.isNonEmpty(symbols.selectedFlagClass)
+                    && LauncherSymbols.isNonEmpty(symbols.selectedFlagField))
+                    ? findStaticBooleanField(XposedHelpers.findClass(symbols.selectedFlagClass, loader), symbols.selectedFlagField)
+                    : null;
+            Method createHomeFactory;
+            try {
+                createHomeFactory = fallback.getDeclaredMethod(
+                        "q", ArrayList.class, long.class, boolean.class, boolean.class, targetClass, int.class);
+            } catch (NoSuchMethodException missing) {
+                HookInstall.inactive("fallback createHomeAnimationFactory(q) unavailable");
+                return;
+            }
+            Class<?> returnType = createHomeFactory.getReturnType();
+            if (Modifier.isStatic(createHomeFactory.getModifiers()) || returnType == void.class || returnType.isPrimitive()) {
+                HookInstall.inactive("fallback createHomeAnimationFactory(q) signature mismatch");
+                return;
+            }
+            if (LauncherSymbols.isNonEmpty(symbols.homeFactoryClass)) {
+                Class<?> factoryClass = XposedHelpers.findClass(symbols.homeFactoryClass, loader);
+                if (!returnType.isAssignableFrom(factoryClass)) {
+                    HookInstall.inactive("fallback createHomeAnimationFactory(q) return type mismatch");
+                    return;
+                }
+            }
+            createHomeFactory.setAccessible(true);
+            AtomicBoolean failed = new AtomicBoolean();
+            HookInstall.track(XposedBridge.hookMethod(createHomeFactory, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (failed.get() || !fallback.isInstance(param.thisObject)
+                            || param.args == null || param.args.length < 4
+                            || !Boolean.TRUE.equals(param.args[3])) {
+                        return;
+                    }
+                    try {
+                        int selectedType = triggerSelectedTypeField.getInt(param.thisObject);
+                        boolean inSelected = isInSelectedField != null && isInSelectedField.getBoolean(null);
+                        if (!AutoPipHomePolicy.shouldForceHomeLaunch(true, true, selectedType, inSelected)) {
+                            return;
+                        }
+                        param.args[3] = Boolean.FALSE;
+                        HookSettings.log(TAG + "forced Home launch for auto-PiP app entering trigger target (selectedType="
+                                + selectedType + ", inSelected=" + inSelected + ")");
+                    } catch (Throwable error) {
+                        reportFailure(failed, "autopip float home", error);
+                    }
+                }
+            }));
+            HookSettings.log(TAG + API_TAG + "installed auto-PiP floating-window Home launch hook ("
+                    + symbols.fallbackSwipeClass + ".q)");
+        } catch (Throwable error) {
+            HookInstall.fail(error);
+        }
+    }
+
     private static Field findStaticBooleanField(Class<?> cls, String name) {
         for (Field f : cls.getDeclaredFields()) {
             if (name.equals(f.getName()) && Modifier.isStatic(f.getModifiers()) && f.getType() == boolean.class) {
@@ -1393,6 +1519,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
         if ("configuration".equals(hook)) return "l_configuration";
         if ("home key".equals(hook)) return "l_home_key";
         if ("gesture animation".equals(hook)) return "l_gesture_anim";
+        if ("autopip float home".equals(hook)) return "l_autopip_float_home";
         if (hook != null && hook.startsWith("landscape deferred-home")) return "l_landscape_defer_home";
         if (hook != null && hook.startsWith("landscape")) return "l_landscape_fix";
         return "l_trigger_panel";

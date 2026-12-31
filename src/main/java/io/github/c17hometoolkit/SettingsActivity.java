@@ -38,6 +38,7 @@ public final class SettingsActivity extends Activity {
     private View recentsStatusContainer;
     private ImageView recentsStatusIcon;
     private ProgressBar recentsProgress;
+    private ProgressBar statusProgress;
     private TextView statusBadge;
     private TextView statusHeadline;
     private TextView metaLauncherVersion;
@@ -60,6 +61,8 @@ public final class SettingsActivity extends Activity {
     private boolean initialHealthCheckSettled;
     private volatile String lastHealthSnapshotJson = "";
     private final android.os.Handler healthUiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable healthDelayedRefresh = this::refreshHealth;
+    private final Runnable healthSecondRefresh = this::refreshHealth;
     private final Runnable settleHealthCheck = () -> {
         if (!initialHealthCheckSettled) {
             initialHealthCheckSettled = true;
@@ -99,6 +102,7 @@ public final class SettingsActivity extends Activity {
         recentsStatusContainer = findViewById(R.id.recents_status_container);
         recentsStatusIcon = findViewById(R.id.recents_status_icon);
         recentsProgress = findViewById(R.id.recents_progress);
+        statusProgress = findViewById(R.id.status_progress);
         statusBadge = findViewById(R.id.status_badge);
         statusHeadline = findViewById(R.id.status_headline);
         metaLauncherVersion = findViewById(R.id.meta_launcher_version);
@@ -123,10 +127,15 @@ public final class SettingsActivity extends Activity {
         setFixesExpanded(false, false);
 
         findViewById(R.id.health_refresh).setOnClickListener(view -> {
-            initialHealthCheckSettled = true;
+            initialHealthCheckSettled = false;
             pingHookedProcesses();
             refreshHealth();
-            healthUiHandler.postDelayed(this::refreshHealth, 350L);
+            healthUiHandler.removeCallbacks(healthDelayedRefresh);
+            healthUiHandler.removeCallbacks(healthSecondRefresh);
+            healthUiHandler.removeCallbacks(settleHealthCheck);
+            healthUiHandler.postDelayed(healthDelayedRefresh, 350L);
+            healthUiHandler.postDelayed(healthSecondRefresh, 650L);
+            healthUiHandler.postDelayed(settleHealthCheck, 900L);
         });
         recentsStacked.setOnClickListener(view -> applyRecentsStyle(RecentsStyle.STACKED));
         recentsTiled.setOnClickListener(view -> applyRecentsStyle(RecentsStyle.TILED));
@@ -155,7 +164,6 @@ public final class SettingsActivity extends Activity {
         updateModuleCard();
         pingHookedProcesses();
         refreshHealth();
-        healthUiHandler.postDelayed(this::refreshHealth, 350L);
     }
 
     private void bindFixRow(int rowId, int textId) {
@@ -178,9 +186,12 @@ public final class SettingsActivity extends Activity {
         refreshHealth();
         refreshRecentsStyle();
         healthUiHandler.removeCallbacks(healthAutoRefresh);
+        healthUiHandler.removeCallbacks(healthDelayedRefresh);
+        healthUiHandler.removeCallbacks(healthSecondRefresh);
         healthUiHandler.removeCallbacks(settleHealthCheck);
-        healthUiHandler.postDelayed(this::refreshHealth, 350L);
-        healthUiHandler.postDelayed(settleHealthCheck, 650L);
+        healthUiHandler.postDelayed(healthDelayedRefresh, 350L);
+        healthUiHandler.postDelayed(healthSecondRefresh, 650L);
+        healthUiHandler.postDelayed(settleHealthCheck, 900L);
         healthUiHandler.postDelayed(healthAutoRefresh, 4000L);
     }
 
@@ -188,6 +199,8 @@ public final class SettingsActivity extends Activity {
     protected void onPause() {
         super.onPause();
         healthUiHandler.removeCallbacks(healthAutoRefresh);
+        healthUiHandler.removeCallbacks(healthDelayedRefresh);
+        healthUiHandler.removeCallbacks(healthSecondRefresh);
         healthUiHandler.removeCallbacks(settleHealthCheck);
     }
 
@@ -466,7 +479,7 @@ public final class SettingsActivity extends Activity {
                     + " versionCode=" + (launcher == null ? "?" : Long.toString(launcher.getLongVersionCode()))
                     + "\ndefaultHome=" + readDefaultHomePackage()
                     + "\nrecentsStyle=" + (style == null ? "default" : style)
-                    + "\nrecommendedLsposedScope=" + launcherScope + " + android (stored as 'system' in LSPosed 2.x)"
+                    + "\nrecommendedLsposedScope=" + launcherScope + " + android (stored as 'system' in LSPosed 2.x), optional " + LaunchBridgePolicy.NIAGARA_PKG
                     + "\nhookHealthSnapshot=" + (finalSnapshot == null || finalSnapshot.isEmpty()
                             ? "(unavailable: module UI process not enabled in LSPosed or providers not running)" : finalSnapshot);
             runOnUiThread(() -> {
@@ -499,7 +512,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void pingHookedProcesses() {
-        for (String pkg : new String[]{"android", DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT}) {
+        for (String pkg : new String[]{"android", DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT, LaunchBridgePolicy.NIAGARA_PKG}) {
             try {
                 Intent ping = new Intent(HealthTracker.ACTION_HEALTH_PING);
                 ping.setPackage(pkg);
@@ -528,6 +541,7 @@ public final class SettingsActivity extends Activity {
     private void renderHealth(String jsonText) {
         org.json.JSONObject launcherRecord = null;
         org.json.JSONObject systemRecord = null;
+        org.json.JSONObject niagaraRecord = null;
         try {
             if (jsonText != null && !jsonText.isEmpty()) {
                 org.json.JSONArray records = new org.json.JSONObject(jsonText).optJSONArray("records");
@@ -543,6 +557,9 @@ public final class SettingsActivity extends Activity {
                         } else if ("system_server".equals(role) && (systemRecord == null
                                 || rec.optLong("lastReportWallMs", 0) > systemRecord.optLong("lastReportWallMs", 0))) {
                             systemRecord = rec;
+                        } else if ("niagara".equals(role) && (niagaraRecord == null
+                                || rec.optLong("lastReportWallMs", 0) > niagaraRecord.optLong("lastReportWallMs", 0))) {
+                            niagaraRecord = rec;
                         }
                     }
                 }
@@ -550,17 +567,29 @@ public final class SettingsActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
-        if (launcherRecord != null || systemRecord != null) {
-            initialHealthCheckSettled = true;
-        }
-
-        String launcherSummary = summarizeHealthRecord("系统桌面", launcherRecord);
-        String systemSummary = summarizeHealthRecord("系统框架", systemRecord);
-        healthSummary.setText(launcherSummary + "\n" + systemSummary);
-
         ProcessStats launcherStats = inspectRecord(launcherRecord);
         ProcessStats systemStats = inspectRecord(systemRecord);
-        renderHeroStatus(launcherRecord, systemRecord, launcherStats, systemStats);
+        ProcessStats niagaraStats = inspectRecord(niagaraRecord);
+        if (launcherStats.reported && systemStats.reported && launcherStats.alive && systemStats.alive) {
+            initialHealthCheckSettled = true;
+        }
+        boolean waitingForLive = HealthSummaryPolicy.isWaitingForLiveCheck(
+                initialHealthCheckSettled,
+                launcherStats.reported, launcherStats.alive,
+                systemStats.reported, systemStats.alive);
+
+        if (waitingForLive) {
+            healthSummary.setText(R.string.status_summary_checking);
+        } else {
+            String launcherSummary = summarizeHealthRecord("系统桌面", launcherRecord);
+            String systemSummary = summarizeHealthRecord("系统框架", systemRecord);
+            String niagaraSummary = niagaraRecord != null
+                    ? summarizeHealthRecord("Niagara(可选)", niagaraRecord)
+                    : "Niagara(可选)：未勾选/未上报（零注入原生模式）";
+            healthSummary.setText(launcherSummary + "\n" + systemSummary + "\n" + niagaraSummary);
+        }
+
+        renderHeroStatus(launcherRecord, systemRecord, launcherStats, systemStats, waitingForLive);
 
         if (launcherRecord != null) {
             org.json.JSONObject data = launcherRecord.optJSONObject("data");
@@ -584,6 +613,9 @@ public final class SettingsActivity extends Activity {
                 if (failedKeys != null && !failedKeys.isEmpty()) {
                     baseText += "\n未通过键：" + failedKeys;
                 }
+                boolean breakerTripped = env.optBoolean("breakerTripped", false);
+                baseText += "\n增强熔断态：" + (breakerTripped
+                        ? "已触发（已退回基础桥与防黑屏守卫）" : "正常（未触发）");
                 healthSymbolLine.setText(baseText);
                 healthSymbolLine.setVisibility(View.VISIBLE);
             } else {
@@ -596,7 +628,7 @@ public final class SettingsActivity extends Activity {
         }
 
         healthGroups.removeAllViews();
-        if (launcherRecord == null && systemRecord == null) {
+        if (launcherRecord == null && systemRecord == null && niagaraRecord == null) {
             TextView empty = new TextView(this);
             empty.setText(R.string.details_no_report_yet);
             empty.setTextSize(12f);
@@ -611,6 +643,18 @@ public final class SettingsActivity extends Activity {
             if (systemRecord != null) {
                 appendGroupHeader("系统框架分组");
                 appendGroupsFromRecord(systemRecord);
+            }
+            if (niagaraRecord != null) {
+                appendGroupHeader("Niagara 可选作用域分组");
+                appendGroupsFromRecord(niagaraRecord);
+            } else {
+                appendGroupHeader("Niagara 可选作用域（bitpit.launcher）");
+                TextView optNote = new TextView(this);
+                optNote.setText("未勾选或尚未上报，当前保持零注入原生启动模式（核心修复与回桌弹簧不受影响）。");
+                optNote.setTextSize(11.5f);
+                optNote.setTextColor(getColor(R.color.c17_text_secondary));
+                optNote.setLineSpacing(dp(2), 1f);
+                healthGroups.addView(optNote);
             }
         }
     }
@@ -685,15 +729,23 @@ public final class SettingsActivity extends Activity {
     }
 
     private void renderHeroStatus(org.json.JSONObject launcherRecord, org.json.JSONObject systemRecord,
-                                  ProcessStats l, ProcessStats s) {
+                                  ProcessStats l, ProcessStats s, boolean waitingForLive) {
         int totalGroups = l.total + s.total;
         int totalOk = l.ok + s.ok;
         int totalBad = l.bad + s.bad;
         int totalDegraded = l.degraded + s.degraded;
         int totalGated = l.gated + s.gated;
 
+        boolean launcherMissing = findStockLauncher() == null;
+        if (statusProgress != null) {
+            statusProgress.setVisibility(!launcherMissing && waitingForLive ? View.VISIBLE : View.GONE);
+        }
+
         // Always keep collapsible row summary fresh and semantically colored.
-        if (!l.reported && !s.reported) {
+        if (waitingForLive) {
+            healthToggleSummary.setText(R.string.status_checking);
+            healthToggleSummary.setTextColor(getColor(R.color.c17_text_secondary));
+        } else if (!l.reported && !s.reported) {
             healthToggleSummary.setText(R.string.details_health_subtitle_waiting);
             healthToggleSummary.setTextColor(getColor(R.color.c17_text_secondary));
         } else if (totalBad > 0) {
@@ -717,12 +769,12 @@ public final class SettingsActivity extends Activity {
         }
 
         // Meta fixes line.
-        if (!l.reported && !s.reported) {
-            metaFixesStatus.setText(initialHealthCheckSettled
-                    ? getString(R.string.status_proc_missing)
-                    : getString(R.string.status_meta_fixes_waiting));
-            metaFixesStatus.setTextColor(getColor(initialHealthCheckSettled
-                    ? R.color.c17_error : R.color.c17_text_secondary));
+        if (waitingForLive) {
+            metaFixesStatus.setText(R.string.status_meta_fixes_waiting);
+            metaFixesStatus.setTextColor(getColor(R.color.c17_text_secondary));
+        } else if (!l.reported && !s.reported) {
+            metaFixesStatus.setText(R.string.status_proc_missing);
+            metaFixesStatus.setTextColor(getColor(R.color.c17_error));
         } else if (l.reported && s.reported && l.alive && s.alive && totalBad == 0 && totalDegraded == 0) {
             metaFixesStatus.setText(getString(R.string.status_meta_fixes_ok, l.ok, s.ok));
             metaFixesStatus.setTextColor(getColor(R.color.c17_success));
@@ -735,7 +787,6 @@ public final class SettingsActivity extends Activity {
             metaFixesStatus.setTextColor(getColor(colorRes));
         }
 
-        boolean launcherMissing = findStockLauncher() == null;
         if (launcherMissing) {
             applyBadge(R.string.status_launcher_missing, R.drawable.bg_badge_warning,
                     R.drawable.ic_info, R.color.c17_warning);
@@ -744,9 +795,9 @@ public final class SettingsActivity extends Activity {
             return;
         }
 
-        if (!l.reported && !s.reported && !initialHealthCheckSettled) {
+        if (waitingForLive) {
             applyBadge(R.string.status_checking, R.drawable.bg_badge_neutral,
-                    R.drawable.ic_info, R.color.c17_text_secondary);
+                    0, R.color.c17_text_secondary);
             statusHeadline.setText(R.string.status_summary_checking);
             statusActionBox.setVisibility(View.GONE);
             return;

@@ -43,6 +43,10 @@ final class HealthTracker {
         return t;
     });
     private static final AtomicBoolean PING_RECEIVER_REGISTERED = new AtomicBoolean();
+    private static final android.net.Uri MODULE_SETTINGS_URI =
+            android.net.Uri.parse("content://io.github.c17hometoolkit.settings");
+    private static volatile long lastProviderPushFailLogMs = 0L;
+    private static volatile boolean providerPushOkLogged = false;
 
     private static final Map<String, GroupRecord> GROUPS = new ConcurrentHashMap<>();
     private static final Map<String, AtomicInteger> RUNTIME_ERRORS = new ConcurrentHashMap<>();
@@ -64,6 +68,7 @@ final class HealthTracker {
     private static volatile String symbolShapeFailedKeys = "";
     private static volatile String symbolResolveSummary = "";
     private static volatile String symbolSourceCounts = "";
+    private static volatile boolean breakerTripped = false;
     private static volatile long lastReportFailureLogMs = 0L;
 
     private static final class IBinderHolder {
@@ -143,6 +148,11 @@ final class HealthTracker {
         }
     }
 
+    private static boolean tryPushViaResolver(android.content.ContentResolver cr, Bundle extras) {
+        Bundle res = cr.call(MODULE_SETTINGS_URI, "health_report", null, extras);
+        return res != null && res.getBoolean("ok", false);
+    }
+
     private static void sendReportNow() {
         Context appCtx = appContext;
         if (appCtx == null) return;
@@ -150,6 +160,10 @@ final class HealthTracker {
         android.content.Intent intent = new android.content.Intent(HealthReportReceiver.ACTION_REPORT);
         intent.setComponent(new android.content.ComponentName(
                 "io.github.c17hometoolkit", "io.github.c17hometoolkit.HealthReportReceiver"));
+        // Deliver explicit health reports even when the module package is in stopped state
+        // (e.g. after adb install -r or before SettingsActivity is launched).
+        intent.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES
+                | android.content.Intent.FLAG_RECEIVER_FOREGROUND);
         intent.putExtra("processName", processName);
         intent.putExtra("json", json);
         Bundle aliveExtras = new Bundle();
@@ -161,6 +175,69 @@ final class HealthTracker {
             appCtx.sendBroadcast(intent, null, opts);
         } else {
             appCtx.sendBroadcast(intent);
+        }
+
+        // Direct synchronous Binder IPC via SettingsProvider on this REPORT_EXECUTOR background thread:
+        // executes inside module provider even when module process is FRZ (cached freeze), bypassing
+        // BroadcastConsumerDeferApply queue. Package context of module itself supplies matching opPackage.
+        Bundle reportExtras = new Bundle();
+        reportExtras.putString("processName", processName);
+        reportExtras.putString("json", json);
+        reportExtras.putBinder("alive", ALIVE_HOLDER.binder);
+        Throwable appErr = null;
+        Throwable pkgErr = null;
+        String okMode = "";
+        boolean okPush = false;
+        for (int attempt = 0; attempt < 2 && !okPush; attempt++) {
+            if (attempt == 1) {
+                try { Thread.sleep(900L); } catch (InterruptedException ignored) { }
+            }
+            if (Process.myUid() == Process.SYSTEM_UID) {
+                try {
+                    if (tryPushViaResolver(appCtx.getContentResolver(), reportExtras)) {
+                        okPush = true;
+                        okMode = "system_direct";
+                    }
+                } catch (Throwable t) {
+                    appErr = t;
+                }
+                break;
+            }
+            // Primary: genuine launcher context (opPackageName=com.android.launcher matches callingUid).
+            try {
+                if (tryPushViaResolver(appCtx.getContentResolver(), reportExtras)) {
+                    okPush = true;
+                    okMode = "appctx";
+                }
+            } catch (Throwable t) {
+                appErr = t;
+            }
+            if (okPush) break;
+            // Secondary fallback: package context of module itself.
+            try {
+                Context selfPkgCtx = appCtx.createPackageContext(MODULE_PACKAGE, 0);
+                if (tryPushViaResolver(selfPkgCtx.getContentResolver(), reportExtras)) {
+                    okPush = true;
+                    okMode = "pkgctx_flags0";
+                }
+            } catch (Throwable t) {
+                pkgErr = t;
+            }
+        }
+        if (okPush) {
+            if (!providerPushOkLogged && HookSettings.logsEnabled()) {
+                providerPushOkLogged = true;
+                android.util.Log.i("C17M1", "HEALTH_PROVIDER_PUSH_OK mode=" + okMode);
+            }
+        } else {
+            Throwable firstErr = appErr != null ? appErr : pkgErr;
+            long now = System.currentTimeMillis();
+            if (firstErr != null && now - lastProviderPushFailLogMs > 20_000L) {
+                lastProviderPushFailLogMs = now;
+                String ea = appErr != null ? (appErr.getClass().getSimpleName() + ": " + appErr.getMessage()) : "null";
+                String ep = pkgErr != null ? (pkgErr.getClass().getSimpleName() + ": " + pkgErr.getMessage()) : "null";
+                android.util.Log.w("C17M1", "HEALTH_PROVIDER_CALL_ERR appErr=[" + ea + "] pkgErr=[" + ep + "]");
+            }
         }
     }
 
@@ -174,6 +251,10 @@ final class HealthTracker {
     static void recordSymbolResolution(String sourceSummary, String sourceCounts) {
         symbolResolveSummary = sourceSummary != null ? sourceSummary : "";
         symbolSourceCounts = sourceCounts != null ? sourceCounts : "";
+    }
+
+    static void recordBreakerState(boolean tripped) {
+        breakerTripped = tripped;
     }
 
     static void configureLauncher(Context app, long versionCode, String versionName, LauncherSymbols symbols) {
@@ -298,6 +379,9 @@ final class HealthTracker {
             env.put("symbolShapeFailedKeys", symbolShapeFailedKeys);
             env.put("symbolResolveSummary", symbolResolveSummary);
             env.put("symbolSourceCounts", symbolSourceCounts);
+            if ("launcher".equals(role)) {
+                env.put("breakerTripped", breakerTripped);
+            }
             root.put("env", env);
 
             List<GroupRecord> sorted = new ArrayList<>(GROUPS.values());

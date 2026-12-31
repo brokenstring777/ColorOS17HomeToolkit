@@ -20,6 +20,14 @@ public final class HealthSummaryPolicyTest {
         check(degraded.contains("1 组异常"), "failure count shown: " + degraded);
         String dead = HealthSummaryPolicy.summarizeProcess("系统桌面", true, false, Collections.emptyList());
         check(dead.contains("已退出"), "dead process warning shown");
+
+        check(HealthSummaryPolicy.isWaitingForLiveCheck(false, false, false, false, false), "wait when nothing reported");
+        check(HealthSummaryPolicy.isWaitingForLiveCheck(false, true, false, true, false), "wait when disk snapshot offline");
+        check(HealthSummaryPolicy.isWaitingForLiveCheck(false, true, true, true, false), "wait when system still reconnecting");
+        check(HealthSummaryPolicy.isWaitingForLiveCheck(false, true, true, false, false), "wait when system not yet reported");
+        check(!HealthSummaryPolicy.isWaitingForLiveCheck(false, true, true, true, true), "no wait when both live");
+        check(!HealthSummaryPolicy.isWaitingForLiveCheck(true, true, false, true, false), "no wait after settle timeout");
+        check(!HealthSummaryPolicy.isWaitingForLiveCheck(true, false, false, false, false), "no wait after settle timeout with no report");
         System.out.println("HealthSummaryPolicyTest passed");
     }
 

@@ -1,8 +1,8 @@
 # ColorOS 17 Home Toolkit
 
-面向 **ColorOS 17（`OplusLauncher 17.6.4`，兼容 17.5.5 符号表）** 的 Xposed / LSPosed 模块，修复使用第三方桌面（如 **Niagara Launcher**）时缺失原生上滑小窗/分屏手势、横屏手势闪烁与横屏上滑小窗动画割裂、返回桌面可见性异常与回桌面残块落点偏移等问题，并默认启用 **Niagara 锁屏无障碍保活**。所有修复项随模块加载自动生效，设置页不再提供开关。
+面向 **ColorOS 17（`OplusLauncher 17.6.4`，兼容 17.5.5 符号表）** 的 Xposed / LSPosed 模块（**`v1.9.0-c17.6.4`**），为使用第三方桌面（如 **Niagara Launcher**）提供：小窗/分屏上滑手势恢复、横屏手势与小窗过渡衔接、iOS 27 利落型全面屏全手势弹簧与 G-A `240ms` 回桌死区缩短、可选 **`bitpit.launcher`** 作用域应用启动动画桥与双向可打断闭环（`rc9` 标准拒并退让 + `smoothstep` 160ms 无缝交接）、返回桌面黑屏守卫与 **Niagara 锁屏无障碍保活**。所有核心修复随模块加载自动生效，设置页不堆砌功能开关。
 
-> An Xposed/LSPosed module for **ColorOS 17 (`OplusLauncher 17.6.4`, with a 17.5.5 symbol table kept for older builds)** fixing third-party launcher gestures (Niagara, etc.): restores OEM floating-window/split-screen swipe-up panel, fixes landscape gesture rotation flicker & fractured landscape-to-floating-window transitions, restores Home surface visibility, smooths portrait return-to-home spring landing to the real launcher icon via the GNC bridge (without injecting the third-party launcher), and keeps the Niagara accessibility service alive by default. Every fix is always on; the settings screen exposes no toggles.
+> An Xposed/LSPosed module (**`v1.9.0-c17.6.4`**) for **ColorOS 17 (`OplusLauncher 17.6.4`, keeping a 17.5.5 symbol table)** restoring third-party launcher gestures and transitions (Niagara, etc.): OEM floating-window/split-screen swipe-up panel, landscape gesture continuity, iOS 27 crisp full-screen gesture springs with G-A `240ms` home-return convergence, an **optional** `bitpit.launcher` scope (unchecked by default; 100% graceful zero-injection fallback) enabling the privileged launch animation bridge and bidirectional interruptible handover (`rc9`-compliant merge yielding + `160ms` smoothstep blend), return-to-home surface/wallpaper guards, and default-on Niagara accessibility keep-alive. Every core fix is always on; the settings screen exposes no feature toggles.
 
 ---
 
@@ -41,18 +41,35 @@
 
 **真机实测结论**：上述图层守卫能挡住 ColorOS 起始窗口与壁纸层对透明桌面的干扰，但 PJZ110 上从 B 站视频详情页上滑回 Niagara 时偶发的约 1 秒黑屏/旧画面残影，最终确认由 **Niagara 的媒体播放器浮层与 ColorOS 转场叠加**触发；**关闭 Niagara 的媒体播放器功能后，该上滑黑屏消失**。因此这些 Hook 属于通用缓解，不替代该设置项。
 
-### 4.2 第三方桌面回桌面 GNC 弹簧落点桥（v1.8.5 起，仅 `com.android.launcher`）
+### 4.2 全面屏全手势 iOS 27 弹簧、G-A 240ms 与双向可打断闭环（v1.9.0）
 
-- **问题根因**：`OplusLauncher 17.6.4` 保留了完整的 `gesture_nav_contract_v1`（GNC）接收路径，Niagara 也会通过契约回传目标图标在桌面上的真实矩形坐标。但在第三方桌面（非系统桌面 `S3=false`）路径下，原生只把回包矩形写入 `ip3.w`，**不会重定向正在运行的回桌面矩形弹簧**（`CustomRectFSpringAnim`），弹簧终点仍是底部 Dock 虚拟槽。旧版再用 `0ms` 压制 D0 时，会留下一块半透明卡片在屏幕中下方悬停并向底部下坠后硬切。
-- **桥接方案（不注入第三方桌面）**：仅在竖屏、默认桌面为第三方桌面（非系统桌面）、全屏手势、非小窗/分屏/多选触发态且桥符号自检通过时启用：
-  1. D0 保持原生 `250ms` 时长与原生收尾（不强行 `0ms` 提前 finish），并在桥会话窗口内立即 `show` 桌面图层（`setShow`）防止黑底闪烁。
-  2. 收到 `ip3.accept` 回包后，在矩形弹簧更新前用原生重定向原语把终点改为 Niagara 回传的真实图标 `RectF`（圆角半径参数保持不动），并将中心 X、纵向、宽度、比例四通道弹簧刚度提升 **6 倍**（阻尼比保持原生，临界阻尼无超调），使卡片在约 `230ms` 内收敛至真实图标位置而非底部虚拟槽。
-  3. 仅对当帧输出 alpha 叠加 `110–230ms` 的 smoothstep 衰减包络（不改弹簧内部 alpha 状态），并在 `238ms`（原生清理前）发送一次真实 `finish_callback`（同时置防重标志避免原生重发）。
-- **边界与兜底**：
-  - **横屏完全不进桥**：横屏维持原有 `160ms` 时长与 `220ms` 超时/`Home` 出现收尾逻辑，未做改动。
-  - **Niagara 未回包**：当目标不在当前列表可定位范围等情况下 Niagara 不回传坐标时，模块不重定向弹簧、不伪造也不补发迟到的 `finish_callback`；`v1.8.6` 起在 `D0` 后超过 `60ms` 宽限期仍无有效回包时同样叠加平滑 alpha 淡出包络（并仅采纳回包 `Bundle` 中经屏幕边界校验的图标矩形，不再误读预填底部虚拟槽），超时窗口（`duration + 150ms`）做桌面显示兜底，后续可定位手势自动恢复正常桥接。
-  - **独立自检**：桥符号与类结构自检独立放在 `GncBridgeSymbols`（当前严格限定 `OplusLauncher 17.6.4` / `170060004`），与 `LauncherSymbols` 主表解耦；任一结构不符只停用本桥，其余功能不受影响。第三方桌面（Niagara）本身无需加入 LSPosed 作用域。
-- **真机实测（PJZ110 / OplusLauncher 17.6.4 / Niagara）**：同视图同亮度对比旧版 `0ms` 压制，回桌面卡片残块不再下漂到 Dock 槽位悬停，而是缩小飞向真实图标位置淡没；常规 5 次 + 80ms 连点 10/10 + 30ms 极速连点 10/10 无黑屏、无叠影、无卡死（录屏帧平均亮度最低值约 93，无黑帧）；真实横屏（`ROTATION_90`）下常规回桌面与 80ms 连点全部成功且桥触发计数为 0（完全走原生横屏分支）；连续无回包场景超时兜底 7/7 正常落地桌面，切回可定位列表后无需重启即恢复桥接。
+在 `v1.8.5` GNC 回桌面落点桥基础上，`v1.9.0` 升级为纯 Java 闭式弹簧与多槽位导演架构（**仅 `OplusLauncher 17.6.4` / `170060004` 独立自检激活，不修改 `LauncherSymbols.java` 152 符号契约**；刻意裁剪实验性 `setWarpEffect`/`Matrix4x4` 形变，保持纯净 7 通道闭式弹簧）：
+
+- **竖屏回桌面 iOS 27 利落弹簧（`GestureDirectorBridge`，无需注入 Niagara）**：
+  - 保持原生 `lra.e()` 返回值（避免 17.6.4 `$7.onUpdate` 空指针崩溃），改为被动缓存 `SwipeToHomeAnimRunner$Params.getVelocityPxPerMs()` 真实手指速度并在 `ck2.C` 整形（单位 `px/ms` ↔ `px/s` 严格双向换算，斜抛保留水平速度、`vy × 0.35` 限幅防冲屏顶、快甩平滑提刚度）；
+  - 取消旧版 `6×` 过硬刚度放大，改为反射直写 `ck2` 6 通道（`l/t/B/L/T/b0` 与 `m/u/C/M/U/c0`，**严禁调 `ck2.z()`**）并统一调一次 `ck2.H()`；
+  - 几何宽度进度 $p \in [0.68, 0.96]$ smoothstep 淡出，全透明连续 2 帧后调官方非取消 `ck2.D()` 杜绝亚像素尾拖；
+  - 保持第三方桌面图层（`homeLeash`）在开/关双向恒为 `1.0` 原比例（已关闭 `<1.0` 整窗缩放以防壁纸遮罩露边割裂与收尾单帧轻跳），并在活跃竖屏 GNC 桥会话强置 `uoa.b(1.0f)` 消除桌面发灰淡入与结尾硬跳；接入 4 秒孤儿看门狗与持久化崩溃熔断器（60 秒内崩溃 ≥4 次自动退回基础桥与防黑屏守卫，熔断态在健康自检卡片可见）。
+- **G-A `240ms` 与全面屏其余手势协同（`FullGestureTuningHook`）**：
+  - 在竖屏普通回桌 `mState == 0` 路径将 `OverScroller` 自然时长从 `~488–500ms` 温和收敛至 `240ms`（不强写 bit 128、不强行 `abortAnimation`），实测将触摸放行死区从原厂 `~637ms` 压至 `~287ms`；
+  - 横屏普通回桌保留 `160ms` 保护与临界阻尼退出曲线 + `lp3.y1` VSync 交接防黑帧；`RECENTS` 沿用保守 `M2-R1`（堆叠 `700ms`/平铺 `340ms`）；底部横滑切换应用（`NEW_TASK`/`LAST_TASK`）优化主插值曲线且支持连滑打断，不修改任务栈排序。
+- **可选 `bitpit.launcher` 应用启动动画桥（`NiagaraLaunchBridgeHook` + `PrivilegedLaunchRunner`，默认不勾选）**：
+  - **`bitpit.launcher` 为默认不勾选的可选作用域**：未勾选时 100% 优雅退回零注入原生启动模式，上述竖屏/横屏/最近任务/横滑修复（M1+M2）全部正常可用；
+  - 勾选后，仅在 `bitpit.launcher` 进程内采集图标 `RectF`、圆角（透明线框图标回退 `0.23×iconW`）与 `≤210×210` 位图，经动态 `HOME` 角色 UID 鉴权 + `38ms` 服务端 TTL 去重 + `<40ms` 硬超时兜底 IPC（异步 ACK 后不阻塞 Niagara 主线程），在 `com.android.launcher` 后台特权拉起 `RemoteTransition` + `ck2`（`W0=true`，过阻尼 `0%` 超调，圆角裁剪图标层交叉淡化，`LAUNCH_SETTLE` `280–350ms` 提前释放）。
+- **双向可打断闭环（`InterruptHandoverPolicy` + `InterruptHandoverAdapter`）**：
+  - 启动途中上滑（`type=1021` / `flags&128`）严格遵循 AOSP / `rc9.txt` 协议：仅 `mergeT.close()` + `info.releaseAllSurfaces()`，绝不 `apply(mergeT)`、绝不调 `mergeCb`、绝不把 `openLeash` 复位成满屏方角；
+  - 抓取 `ck2.g` 预测快照并经 `smoothstep`（`u²(3-2u)`，**`160ms`**，首尾零斜率）平滑混合矩形与圆角，消除 1 帧方角跳闪与硬切裸壁纸；
+  - `homeLeash` 唯一写权仲裁消灭 `timeout_400ms` 跨态撞车；全退出路径调用 `TransitionInfo.releaseAllSurfaces()` 根治 `Transition Root: Task=` 泄漏；内置 `MAX_CONCURRENT_SESSIONS=4` 确定性驱逐与 `FinishOnceGuard` 单次幂等守卫。
+- **双小窗防重叠自动摊开与慢滑邻卡防闪加固（`DualFlexibleSpreadHook` + `TriggerFocusHook`）**：
+  - 第三方桌面下 `RecentsActivity (type=recents)` 收尾时系统 `TransitionControllerExtImpl` 跳过 `finishEnterZoomFromRecent` 导致双小窗叠压在右上角；现于 `com.android.launcher` 侧挂非混淆 `OplusZoomTaskManagerInternal.recentAnimationFinished`，延迟 `120ms` 调用 `OplusZoomWindowManager.hideZoomWindow(12)` 复用原生弹簧引擎平滑左右摊开（单小窗为 `0ms` 空操作，免冷重启、免扩作用域）。
+  - `TriggerFocusHook` 引入纯 Java 迟滞门控、隐藏期轻量 `OnPreDrawListener` 重压制与 `OplusTaskView.setAlpha` 共享 `ValueAnimator` 同步淡入，消除缓慢上滑微停/回退时隔壁任务卡异常放大与闪烁，同时不误隐藏底部横滑邻卡。
+
+#### 已知平台边界（诚实说明）
+1. **飞行期 `100–250ms` 输入窗口垄断**：在手势回桌飞行前段，`recents_animation_input_consumer` 在系统输入层物理垄断触摸，模块刻意不劫持 `x57.onInputEvent`；已通过 G-A `240ms` 将放行窗口压至 `~287ms`，放行即点零间隙秒开。
+2. **回桌 `100ms` 内横滑路由**：ColorOS 17 第三方桌面下该窗口可能由 `TYPE_OVERVIEW` 消费未进入 `D0(NEW_TASK)`，代码侧 `Event.QUICK_SWITCH` 打断链已就位且真机无残影。
+3. **版本与作用域范围**：`GestureBridgeSymbols` 当前严格限定 `OplusLauncher 17.6.4`（`170060004`）；`NiagaraLaunchSymbols` 为 `bitpit.launcher 1.16.44`（`1651`）做精确签名校验 + 未知版本结构回退（不匹配时仅安全置 `INACTIVE`，绝不崩溃）。
+4. **系统策略限制项**：ColorOS 17 对第三方默认桌面下的自动化分屏调用有 `checkCallingFromSystemUI` 校验限制；`l_autopip_float_home` 与横屏小窗 `32768` 视觉转场建议按需人工手滑复核。
+5. **未纳入特性**：实验性 `uoa.j`（`Matrix4x4`）/`setWarpEffect` 形变已在 `v1.9.0` 正式裁剪，避免不必要复杂度与兼容风险。
 
 ---
 
@@ -82,6 +99,7 @@
 ## 适用环境与版本说明
 
 - **实测环境**：OnePlus / OPPO ColorOS 17（PJZ110），系统桌面 `com.android.launcher` **`17.6.4`（`versionCode = 170060004`）**，第三方桌面 Niagara Launcher。17.5.5（`170050005`）符号表保留在 `LauncherSymbols` 中。
+- **v1.9.0-c17.6.4 变更（全面屏全手势 iOS 27 弹簧、G-A `240ms`、可选启动桥、双向可打断闭环与双小窗/慢滑体验加固）**：① 落地 0 Android 依赖纯 Java 闭式物理与策略内核（`ClosedFormSpring`、`Ios27SpringSpec`、`TransitionDirectorPolicy`、`GestureCircuitBreakerPolicy/Store`、`LaunchBridgePolicy`、`FullGestureTuningPolicy`、`InterruptHandoverPolicy`、`DualFlexibleSpreadPolicy`、`AutoPipHomePolicy`、`TriggerFocusPolicy`），宿主纯 Java 单测扩充至 **31 组**；② `GestureDirectorBridge` 接管竖屏回桌面（被动速度缓存 + `ck2.C` `px/ms` 整形、6 通道直写 + `ck2.H()`、宽度进度 alpha 包络 + 隐形 2 帧后非取消 `ck2.D()`、`homeLeash` 恒 `1.0` 原比例且活跃会话强置 `uoa.b(1.0f)` 消除发灰与露边割裂、4s 看门狗与持久化崩溃熔断器）；③ `FullGestureTuningHook` 合入 G-A `240ms`（死区压至 `~287ms`）、横屏 VSync 交接防黑帧、`RECENTS` M2-R1 与底部横滑曲线优化/打断；④ 新增**默认不勾选的可选作用域** `bitpit.launcher`（`NiagaraLaunchSymbols` + `NiagaraLaunchBridgeHook`，含动态解析隐藏 `scrim_view_top` 消除顶部暗影突变）配合 `PrivilegedLaunchRunner` 实现路线 A 特权启动动画桥（`38ms` TTL + 异步 ACK + 圆角裁剪图标淡化 + `LAUNCH_SETTLE` `280–350ms`）；⑤ `InterruptHandoverAdapter` 实现 `rc9` 标准拒并退让 + `ck2.g` 快照 + `smoothstep` `160ms` 平滑交接、`homeLeash` 唯一写权仲裁、全退出路径 `TransitionInfo.releaseAllSurfaces()` 泄漏修复；⑥ 含 `v1.8.8` 基线累计改进（`AutoPipHomePolicy`、触发器焦点迟滞与慢滑防放大防闪、`SettingsActivity` 检测态与 `HealthProvider` 跨包容错修复）及 `DualFlexibleSpreadHook` 双小窗防重叠自动摊开，健康卡片完整展示 Launcher（22 功能 + 1 入口 + 熔断态）/ SystemServer（12 组）/ 可选 Niagara（1 组）；⑦ `LauncherSymbols.java` 152 符号契约与 `settings.xml` 无功能开关原则保持不变；正式裁剪实验性 `setWarpEffect` 形变。
 - **v1.8.6 变更（可靠性、功耗/安全与体验综合加固）**：① **GNC 桥缺陷修复与无回包平滑兜底**：修复 `sendCallbackTo` 中 `src == null` 的潜在 NPE 并隔离定时任务异常；通过 `lp3.R3`（`fallbackPendingHomeFactoryField`）精准绑定本轮 `ip3`，避免慢回包跨手势错绑；仅采纳回包 `Bundle` 中经 `GncBridgePolicy.isValidIconRect` 校验的图标矩形，杜绝误读 `ip3.m()` 预填的底部虚拟槽；无回包超过 `60ms` 宽限期后亦施加平滑 alpha 淡出包络（`shouldApplyAlphaEnvelope`），并在桥分支清理残留 `pendingShow`；`isThirdPartyHome()` 优先走零 IPC 的进程内方法 `homeObserverIsOtherDeskMethod`。② **浮窗缩略图模糊边缘填充加固**（`RecentsThumbnailHook`）：`17.6.4` 的 12 个 ambient-fill 扩展字段收口至独立类型校验 `AmbientFields.tryResolve`，在 `17.5.5` 或未来 OTA 字段变化时自动优雅降级回 QQ cover-crop；首帧或尺寸变化时按需刷新原生平滑曲率圆角；改用 `WeakReference<Bitmap>` 并在回收时显式 `backdrop.discardDisplayList()`；`NiagaraCompatGate` 增加 `ContentObserver` 内存缓存减少同步读 `Settings.Secure`。③ **功耗、安全与性能**：取消双进程每 10s 常驻心跳，改为状态变更推送 + 设置页按需 `ACTION_HEALTH_PING` 拉取；`HealthProvider` 跳过语义未变化的写盘，`HealthReportReceiver` 复用单一后台线程；为 `HealthReportReceiver`、`HealthTracker` ping 接收器与 `system_server` 日志中继补齐 API 34+ 发送方 UID 鉴权并清理遗留 `c17_debug_defer_home` 开关；为自写 `XposedHelpers` 补齐 `ConcurrentHashMap` 反射缓存、移除误裁 `Class<?>` 实参的 `trailingExplicitTypes`，`XposedBridge` 0 参热路径复用 `EMPTY_ARGS`；`RuntimeSymbolResolver` 快速路径跳过重复全表校验、未知版本 APK 指纹改为首尾采样哈希且同步探测预算收紧至 `600ms`。④ **API 102 规范与工程卫生**：`META-INF/xposed/scope.list` 系统框架作用域按 API 102 规范改为 `system`；修正 `SettingsActivity.SOURCE_URL` 为当前仓库地址并改用 `LauncherSymbols.isKnownVersion`；CI 临时密钥产物改名 `ColorOS17HomeToolkit-ci-tempkey-apk` 防误装。验证：宿主 **17 组纯 Java 单测全绿**、本地正式签名构建通过（因改动涉及 `system_server` 与 `scope.list`，安装后建议重启手机并做真机复核）。
 - **v1.8.5 变更（GNC 回桌面弹簧落点桥；自 v1.8.3 以来的完整版本，`1.8.4` 未单独发布 Release）**：① 新增第三方桌面竖屏回桌面 GNC 弹簧落点桥（见 4.2）：终点重定向到 Niagara 回传的真实图标矩形 + 四通道刚度 ×6 + `110–230ms` 输出 alpha 包络 + 238ms 单次真实收尾回调，独立 `GncBridgePolicy` / `GncFinishBridge` / `GncBridgeSymbols` 与 `GncBridgePolicyTest`；② 迁移至 **libxposed API 102**（包内 `XposedBridge` / `XC_MethodHook` / `XposedHelpers` 兼容门面，以及 `META-INF/xposed` 入口元数据，声明作用域为 `com.android.launcher` 与 `android`，运行时需 LSPosed 支持 API 102）；③ 增加分组健康自检与原子安装/回滚（`HookInstall`、`HealthTracker`、`HealthSummaryPolicy` 及设置页 Hook 健康自检卡片）、符号结构反射预检与有界运行时符号解析 L1 缓存（`SymbolShapePolicy`、`SymbolProbePolicy`、`RuntimeSymbolResolver`、`SymbolCachePolicy`）、自包含符号表与严格默认 HOME 放行策略（`AppStartConfirmPolicy` 等）。宿主纯 Java 单测 17 组全绿，PJZ110 / `OplusLauncher 17.6.4` / Niagara 真机回归通过。
 - **v1.8.3 变更（符号收口、离线自动探测与补齐 17.6.4 横屏小窗延迟拉起 Home）**：① 将全部 `com.android.launcher` 侧 R8 混淆符号收口到 [LauncherSymbols.java](src/main/java/io/github/c17hometoolkit/LauncherSymbols.java)（命名 `Builder` + `baseBuilder` + `build1755()`/`build1764()`），消除分散在各 Hook 文件中的硬编码短名与版本三元分支；② 修正 `forVersion()` 未知版本回退方向（改为回退到最新表 `17.6.4`），并按历史提交恢复 5 个 Hook 的 `17.5.5` 映射（消除混写）；③ 新增离线符号探测脚本 [tools/find_launcher_symbols.py](tools/find_launcher_symbols.py)（基于 `androguard`，不膨胀 APK，支持 `--verify` / `--emit-java`）、[tests/LauncherSymbolsTest.java](tests/LauncherSymbolsTest.java) 及维护指南 [PORTING.md](PORTING.md)；④ 补齐 `17.6.4` 的面板复位（`t59.s1` + `er7.L2()`）与横屏小窗/分屏延迟拉起 Home（`lp3.M2(ip3, vc9)` + `c.g1(hac, Runnable)` + `s97.onAnimationCancel` + `gesture.c.z1` + `i79.j` + `j94.c`），旧 `fo3.D` 覆写分支仍保持停用。PJZ110 / `OplusLauncher 17.6.4` 实测：144/144 符号校验 0 差异，10 组单测全绿，横屏上滑切小窗两次完整触发 `deferred Home launch → 32768 transition → zoom-finish (delay=260ms)` 且零崩溃。
@@ -108,15 +126,16 @@
 2. 打开 **LSPosed 管理器 → 模块 → ColorOS 17 Home Toolkit**：
    - 勾选 **系统桌面 (`com.android.launcher`)**（必选）
    - 勾选 **系统框架 (`system`)**（推荐：启用横屏小窗原生 `32768` 衔接、第三方桌面无缝旋转与 Niagara 无障碍保活；`v1.8.6` 起 `scope.list` 已按 libxposed API 102 规范声明为 `system`）
-3. 仅更新桌面侧时重启 `com.android.launcher` 即可生效；首次勾选/更新 **系统框架 (`system`)** 后需**重启手机一次**。**升级到 `v1.8.6`**（含 `system_server` 侧反射缓存/鉴权/健康按需拉取与 `scope.list` 调整）或**从 `v1.8.3` 及更早版本跨越 API 102 迁移升级**时，请确认 LSPosed 支持 API 102，并在覆盖安装后**重启手机一次**（无需勾选 Niagara）。
-4. 设置页仅保留「最近任务样式」与底部「记录模块日志」开关（以及 Hook 健康自检卡片）。以下修复随模块加载自动生效，**不提供开关**（需系统框架作用域的项目已标注）：
+   - **可选：Niagara Launcher (`bitpit.launcher`)**（**默认不勾选**。不勾选时 100% 优雅退回零注入原生启动模式，M1+M2 全手势弹簧与回桌优化完整可用；仅当需要启用图标启动动画桥与启动途中上滑双向可打断闭环时勾选，并消除 Niagara 顶部状态栏渐变遮罩在回桌交界处造成的明暗突变，勾选后重启 Niagara 进程即可生效）
+3. 仅更新桌面侧时重启 `com.android.launcher` 即可生效；首次勾选/更新 **系统框架 (`system`)** 后需**重启手机一次**。**升级到 `v1.9.0`** 时，若从 `v1.8.3` 及更早版本跨 API 102 迁移，请确认 LSPosed 支持 API 102 并在覆盖安装后重启手机一次；若已在 `v1.8.6–v1.8.8` 基线且仅更新桌面/Niagara 侧，强停重启 `com.android.launcher`（及已勾选的 `bitpit.launcher`）即可生效。
+4. 设置页仅保留「最近任务样式」与底部「记录模块日志」开关（以及可展开的 Hook 健康明细卡片，展示 `23` 项桌面 [`22` 功能 + `1` 入口] + `12` 组框架 + 可选 `1` 组 Niagara 及增强熔断态）。以下修复随模块加载自动生效，**不提供开关**（需系统框架作用域的项目已标注）：
    - 小窗 / 分屏上滑手势
    - 横屏手势、小窗过渡割裂与面板偏移修复（需系统框架）
    - 延迟显示桌面表面（消除返回桌面黑屏）
    - 固化第三方默认桌面（需系统框架）
    - 桌面拉起应用跳过「想要打开」确认（需系统框架）
    - Niagara 无障碍保活（需系统框架）
-   - 全面屏手势回桌面优化：第三方默认桌面竖屏优先走 GNC 落点桥平滑缩向真实图标（仅 `OplusLauncher 17.6.4` 且自检通过）；系统桌面、非桥场景维持跳过全面屏手势返回桌面动画，横屏维持原 `160ms` 过渡
+   - 全面屏全手势 iOS 27 弹簧、G-A `240ms` 回桌死区缩短、可选 `bitpit.launcher` 启动动画桥与双向可打断闭环（仅 `OplusLauncher 17.6.4` 独立自检通过；未勾选 `bitpit.launcher` 时启动桥保持零注入原生模式）
    - 跳过三键导航 Home 动画
    - 模块日志（LSPosed 日志标签 `C17HomeToolkit`）
 5. **最近任务样式**：在 LSPosed 勾选「系统桌面」，并为本应用授予 **Root**（或安装并授权 **Shizuku**，二者其一），然后在设置页点击「堆叠」或「平铺」。应用通过 root / Shizuku 写入并回读当前用户的 `key_recent_style`，成功后重载系统桌面，无需重启手机。设置页底部「复制诊断信息」会输出模块版本、机型、默认桌面与当前样式，报障时一并附上即可。
@@ -133,9 +152,20 @@ src/main/
 │   ├── java_init.list / module.prop / scope.list  # libxposed API 102 入口、最低/目标 API 与作用域声明
 ├── java/io/github/c17hometoolkit/
 │   ├── ColorOS17HomeToolkitHook.java      # 入口、版本校验与桌面侧核心手势/动画 Hook
-│   ├── GncFinishBridge.java            # GNC 回桌面弹簧终点重定向、刚度补偿与收尾回调（仅 com.android.launcher）
-│   ├── GncBridgePolicy.java            # GNC 桥纯 Java 参数/alpha 包络/会话状态机（配 GncBridgePolicyTest）
-│   ├── GncBridgeSymbols.java           # GNC 桥独立符号与结构自检（仅 OplusLauncher 17.6.4 激活）
+│   ├── GestureDirectorBridge.java      # v1.9.0 竖屏回桌面 iOS 27 弹簧、速度整形、1.0 原比例守卫与熔断桥（仅 com.android.launcher）
+│   ├── FullGestureTuningHook.java      # G-A 240ms、横屏 VSync 防黑帧、M2-R1 最近任务与底部横滑曲线/打断
+│   ├── PrivilegedLaunchRunner.java     # 路线 A 特权启动 RemoteTransition + ck2 W0=true + 圆角裁剪图标淡化 + 泄漏释放
+│   ├── InterruptHandoverAdapter.java   # rc9 标准拒并退让 + ck2.g 快照 + smoothstep 160ms 无缝交接适配器
+│   ├── NiagaraLaunchBridgeHook.java    # 可选 bitpit.launcher 图标采集与 UID 鉴权 IPC 委托（未勾选零注入）
+│   ├── NiagaraLaunchSymbols.java       # bitpit.launcher 版本化精确签名 + 未知版本结构回退自检
+│   ├── GestureBridgeSymbols.java       # G-A/M1/M3/M4 独立反射形状自检（不改 LauncherSymbols 152 契约）
+│   ├── GncBridgeSymbols.java           # GNC 基础桥独立符号与结构自检（仅 OplusLauncher 17.6.4 激活）
+│   ├── GncBridgePolicy.java            # GNC 基础桥纯 Java 参数/会话状态机
+│   ├── ClosedFormSpring.java / Ios27SpringSpec.java  # 闭式解析二阶弹簧内核与 iOS 27 参数表（0 Android 依赖）
+│   ├── TransitionDirectorPolicy.java   # 多 taskId 槽位、代际令牌与双向状态机
+│   ├── GestureCircuitBreakerPolicy.java / GestureCircuitBreakerStore.java  # 60s/4 次崩溃滑动熔断与原子落盘
+│   ├── LaunchBridgePolicy.java / FullGestureTuningPolicy.java / InterruptHandoverPolicy.java / DualFlexibleSpreadPolicy.java  # M2–M5 纯 Java 策略
+│   ├── DualFlexibleSpreadHook.java     # 双小窗防重叠自动摊开（非混淆 OplusZoomTaskManagerInternal）
 │   ├── HookInstall.java / HealthTracker.java # 分组 Hook 安装、自检与原子回滚（配设置页健康卡片）
 │   ├── RuntimeSymbolResolver.java      # 有界运行时符号解析与 L1 缓存（配 SymbolShape/Probe/Cache Policy）
 │   ├── NiagaraCompatGate.java          # PJZ110 (API 37) + Niagara 统一门控与默认桌面读取
@@ -192,10 +222,14 @@ KEYSTORE=/path/to/your.jks KEY_ALIAS=your_alias KEYSTORE_PASS=... KEY_PASS=... \
 
 ---
 
-## 致谢 (Credits)
+## 致谢与开源合规 (Credits)
 
-- 返回桌面图层可见性、配置重建保护、三键/手势动画修复思路及轻量设置架构受 [xieincz/Home_Visibility_Fix](https://github.com/xieincz/Home_Visibility_Fix)（MIT License）启发。
-- `system_server` 内事件驱动无障碍保活与退避冷却设计受 [Mangi-11/Eta](https://github.com/Mangi-11/Eta)（GPL-3.0 License）启发；force-stop 观察式恢复与抖动抑制参考 [jiemo9527/A11yKeeper](https://github.com/jiemo9527/A11yKeeper)。
+完整的许可证合规表与净室独立实现声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+- 返回桌面图层可见性、配置重建保护、三键/手势动画修复思路及轻量设置架构受 [xieincz/Home_Visibility_Fix](https://github.com/xieincz/Home_Visibility_Fix)（MIT）启发。
+- `system_server` 内事件驱动无障碍保活与退避冷却设计受 [Mangi-11/Eta](https://github.com/Mangi-11/Eta)（GPL-3.0）启发；force-stop 观察式恢复与抖动抑制参考 [jiemo9527/A11yKeeper](https://github.com/jiemo9527/A11yKeeper)。
+- 弹簧手势、物理曲线与转场协议参考兼容许可项目（GPL-3.0：`Kostubet/OFlow`、`RakhaShi-0/ColorOS-FoldMotion`、`OrvexOS/iOneUi`、`thetvplus/customiuizer-a14`；MIT：`jtrivedi/Wave`、`zhangnew/OplusShortcutNoAnim`；Apache-2.0：`olilio3/HyperSpring`、`PoweredBySaintDiana/PixelMotionSuite`、AOSP Launcher3 / WMShell）。
+- 对所有无协议 / 保留所有权利项目与 AGPL-3.0 项目，本项目严格执行**净室独立实现**（零源码复制或逐行翻译），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 「按类型签名查找、不认混淆名」的做法参考 [Kepsilent/noclearbtn-module](https://github.com/Kepsilent/noclearbtn-module)；Root→Shizuku 双通道重启参考 [Tacrine/cos-gesture](https://github.com/Tacrine/cos-gesture)。
 - 最近任务样式开关参考 Eta 的 `recent_style_switcher` KernelSU 模块。
 

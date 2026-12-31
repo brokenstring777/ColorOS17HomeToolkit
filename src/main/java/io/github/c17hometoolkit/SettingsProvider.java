@@ -16,7 +16,7 @@ public final class SettingsProvider extends ContentProvider {
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         if (method != null && method.startsWith("health_")) {
-            return HealthProvider.handleCall(getContext(), method);
+            return HealthProvider.handleCall(getContext(), method, extras);
         }
         if (!"read".equals(method)) {
             throw new UnsupportedOperationException("Read only");
