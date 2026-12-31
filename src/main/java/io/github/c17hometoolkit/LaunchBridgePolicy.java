@@ -43,6 +43,13 @@ final class LaunchBridgePolicy {
     /** Exact click-timestamp replay rejection window (5s). */
     static final long EXACT_CLICK_REPLAY_NS = 5_000_000_000L;
     static final int MAX_DEDUPE_ENTRIES = 32;
+    /** Maximum concurrent pending admitted launches awaiting RemoteTransition.startAnimation. */
+    static final int MAX_PENDING_LAUNCHES = 4;
+    /** TTL of a pending launch entry (1.5s) to avoid stale animation matches. */
+    static final long PENDING_LAUNCH_TTL_NS = 1_500_000_000L;
+    static final String MATCH_EXACT = "exact";
+    static final String MATCH_PKG_FALLBACK = "pkg_fallback";
+    static final String MATCH_NONE = "none";
 
     static final int MAX_ICON_BITMAP_DIM = 210;
     static final float DEFAULT_ICON_CORNER_RATIO = 0.23f;
@@ -160,14 +167,22 @@ final class LaunchBridgePolicy {
             return ttlNs;
         }
 
+        String precheck(int callingUid, int homeRoleUid, boolean breakerTripped) {
+            if (homeRoleUid <= 0 || callingUid != homeRoleUid) {
+                return STATUS_UNAUTH_UID;
+            }
+            if (breakerTripped) {
+                return STATUS_BREAKER_TRIPPED;
+            }
+            return null;
+        }
+
         synchronized AdmissionResult admit(int callingUid, int homeRoleUid, boolean breakerTripped,
                                            long clickElapsedNs, long nowElapsedNs,
                                            String targetPkg, String targetCls) {
-            if (homeRoleUid <= 0 || callingUid != homeRoleUid) {
-                return new AdmissionResult(false, STATUS_UNAUTH_UID, -1L);
-            }
-            if (breakerTripped) {
-                return new AdmissionResult(false, STATUS_BREAKER_TRIPPED, -1L);
+            String blocked = precheck(callingUid, homeRoleUid, breakerTripped);
+            if (blocked != null) {
+                return new AdmissionResult(false, blocked, -1L);
             }
             if (!isSafeServerTarget(targetPkg, targetCls)) {
                 return new AdmissionResult(false, STATUS_INVALID_TARGET, -1L);
@@ -204,6 +219,16 @@ final class LaunchBridgePolicy {
             return new AdmissionResult(true, STATUS_OK, ageNs);
         }
 
+        /** Rollback one admitted click only when its exact click timestamp still matches. */
+        synchronized void forgetIfSame(String targetPkg, String targetCls, long clickElapsedNs) {
+            if (targetPkg == null || targetCls == null) return;
+            String key = targetPkg + "/" + targetCls;
+            Entry prev = recent.get(key);
+            if (prev != null && prev.clickElapsedNs == clickElapsedNs) {
+                recent.remove(key);
+            }
+        }
+
         private void pruneExpired(long nowElapsedNs) {
             long maxKeep = Math.max(dedupeWindowNs, EXACT_CLICK_REPLAY_NS);
             Iterator<Map.Entry<String, Entry>> it = recent.entrySet().iterator();
@@ -211,6 +236,118 @@ final class LaunchBridgePolicy {
                 Map.Entry<String, Entry> e = it.next();
                 long age = nowElapsedNs - e.getValue().admittedElapsedNs;
                 if (age < 0L || age > maxKeep) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    /** Result of matching an incoming RemoteTransition startAnimation to a pending admitted launch. */
+    static final class PendingMatch<T> {
+        final T payload;
+        final String mode;
+
+        PendingMatch(T payload, String mode) {
+            this.payload = payload;
+            this.mode = mode;
+        }
+
+        static <T> PendingMatch<T> none() {
+            return new PendingMatch<>(null, MATCH_NONE);
+        }
+    }
+
+    /**
+     * Thread-safe bounded store of admitted launches awaiting their RemoteTransition callback.
+     * Supports exact pkg/cls matching, FIFO same-package fallback, TTL pruning, reference-identity
+     * rollback, and eviction by oldest admittedElapsedNs.
+     */
+    static final class PendingLaunchStore<T> {
+        private static final class Entry<T> {
+            final String pkg;
+            final String cls;
+            final long admittedElapsedNs;
+            final T payload;
+
+            Entry(String pkg, String cls, long admittedElapsedNs, T payload) {
+                this.pkg = pkg;
+                this.cls = cls;
+                this.admittedElapsedNs = admittedElapsedNs;
+                this.payload = payload;
+            }
+        }
+
+        private final int maxEntries;
+        private final long ttlNs;
+        // Insertion order preserves FIFO admission order for same-package fallback.
+        private final LinkedHashMap<String, Entry<T>> entries = new LinkedHashMap<>();
+
+        PendingLaunchStore(int maxEntries, long ttlNs) {
+            this.maxEntries = Math.max(1, maxEntries);
+            this.ttlNs = Math.max(0L, ttlNs);
+        }
+
+        synchronized boolean put(String pkg, String cls, long admittedElapsedNs, T payload) {
+            if (pkg == null || pkg.isEmpty() || cls == null || cls.isEmpty() || payload == null) {
+                return false;
+            }
+            pruneExpired(admittedElapsedNs);
+            String key = pkg + "/" + cls;
+            // Refreshing the same key removes the old entry and inserts at the newest position.
+            entries.remove(key);
+            entries.put(key, new Entry<>(pkg, cls, admittedElapsedNs, payload));
+            while (entries.size() > maxEntries) {
+                String oldestKey = null;
+                long oldestNs = Long.MAX_VALUE;
+                for (Map.Entry<String, Entry<T>> e : entries.entrySet()) {
+                    long ns = e.getValue().admittedElapsedNs;
+                    if (oldestKey == null || ns < oldestNs) {
+                        oldestKey = e.getKey();
+                        oldestNs = ns;
+                    }
+                }
+                if (oldestKey == null) break;
+                entries.remove(oldestKey);
+            }
+            return true;
+        }
+
+        synchronized boolean removeIfSame(String pkg, String cls, T expected) {
+            if (pkg == null || cls == null || expected == null) return false;
+            String key = pkg + "/" + cls;
+            Entry<T> e = entries.get(key);
+            if (e != null && e.payload == expected) {
+                entries.remove(key);
+                return true;
+            }
+            return false;
+        }
+
+        synchronized PendingMatch<T> consumeBestMatch(String actualPkg, String actualCls, long nowElapsedNs) {
+            pruneExpired(nowElapsedNs);
+            if (actualPkg == null || actualPkg.isEmpty() || actualCls == null || actualCls.isEmpty()) {
+                return PendingMatch.none();
+            }
+            String exactKey = actualPkg + "/" + actualCls;
+            Entry<T> exact = entries.get(exactKey);
+            if (exact != null && nowElapsedNs >= exact.admittedElapsedNs) {
+                entries.remove(exactKey);
+                return new PendingMatch<>(exact.payload, MATCH_EXACT);
+            }
+            for (Map.Entry<String, Entry<T>> e : entries.entrySet()) {
+                Entry<T> cand = e.getValue();
+                if (actualPkg.equals(cand.pkg) && nowElapsedNs >= cand.admittedElapsedNs) {
+                    entries.remove(e.getKey());
+                    return new PendingMatch<>(cand.payload, MATCH_PKG_FALLBACK);
+                }
+            }
+            return PendingMatch.none();
+        }
+
+        private void pruneExpired(long nowElapsedNs) {
+            Iterator<Map.Entry<String, Entry<T>>> it = entries.entrySet().iterator();
+            while (it.hasNext()) {
+                if (nowElapsedNs - it.next().getValue().admittedElapsedNs > ttlNs) {
                     it.remove();
                 }
             }

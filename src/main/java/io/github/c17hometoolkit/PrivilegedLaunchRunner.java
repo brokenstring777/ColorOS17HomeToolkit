@@ -85,8 +85,11 @@ final class PrivilegedLaunchRunner {
     private static volatile int cachedHomeUid = -1;
     private static volatile long homeUidCheckedAtMs = Long.MIN_VALUE;
 
-    /** Latest admitted launch payload waiting for its RemoteTransition.startAnimation callback. */
-    private static volatile PendingLaunch pendingLaunch;
+    /** Bounded store of admitted launches awaiting their RemoteTransition.startAnimation callback. */
+    private static final LaunchBridgePolicy.PendingLaunchStore<PendingLaunch> PENDING_LAUNCHES =
+            new LaunchBridgePolicy.PendingLaunchStore<>(
+                    LaunchBridgePolicy.MAX_PENDING_LAUNCHES,
+                    LaunchBridgePolicy.PENDING_LAUNCH_TTL_NS);
 
     private static final class PendingLaunch {
         final String pkg;
@@ -96,9 +99,10 @@ final class PrivilegedLaunchRunner {
         final RectF iconRect;
         final float iconCornerR;
         final Bitmap iconBitmap;
+        final boolean isIntent;
 
         PendingLaunch(String pkg, String cls, long clickElapsedNs, long admittedElapsedNs,
-                      RectF iconRect, float iconCornerR, Bitmap iconBitmap) {
+                      RectF iconRect, float iconCornerR, Bitmap iconBitmap, boolean isIntent) {
             this.pkg = pkg;
             this.cls = cls;
             this.clickElapsedNs = clickElapsedNs;
@@ -106,6 +110,7 @@ final class PrivilegedLaunchRunner {
             this.iconRect = iconRect;
             this.iconCornerR = iconCornerR;
             this.iconBitmap = iconBitmap;
+            this.isIntent = isIntent;
         }
     }
 
@@ -333,22 +338,40 @@ final class PrivilegedLaunchRunner {
         int callingUid = Binder.getCallingUid();
         int homeUid = resolveHomeRoleUid(callingUid);
         boolean breaker = GestureDirectorBridge.isBreakerTrippedCachedAsyncRefresh();
+        // Reject unauthorized UID / tripped breaker before any cache initialization or payload work.
+        String precheckStatus = ADMISSION.precheck(callingUid, homeUid, breaker);
+        if (precheckStatus != null) {
+            if (HookSettings.logsEnabled()) {
+                boolean preIsIntent = extras != null && extras.getBoolean("isIntent", false);
+                Log.i(LOG_TAG, "L_LAUNCH_REJECT status=" + precheckStatus
+                        + " isIntent=" + preIsIntent
+                        + " callerUid=" + callingUid + " homeUid=" + homeUid);
+            }
+            return replyBundle(false, precheckStatus);
+        }
         if (extras == null) {
             return replyBundle(false, LaunchBridgePolicy.STATUS_INVALID_TARGET);
         }
         final String pkg = extras.getString("pkg");
         final String cls = extras.getString("cls");
         final long clickElapsedNs = extras.getLong("clickElapsedNs", 0L);
+        final boolean isIntent = extras.getBoolean("isIntent", false);
 
-        LaunchBridgePolicy.AdmissionResult adm = ADMISSION.admit(
-                callingUid, homeUid, breaker, clickElapsedNs, recvNs, pkg, cls);
-        if (!adm.admitted) {
+        if (!LaunchBridgePolicy.isSafeServerTarget(pkg, cls)) {
             if (HookSettings.logsEnabled()) {
-                Log.i(LOG_TAG, "L_LAUNCH_REJECT status=" + adm.status
-                        + " pkg=" + pkg + " callerUid=" + callingUid + " homeUid=" + homeUid
-                        + " ageMs=" + String.format(java.util.Locale.US, "%.3f", adm.ageNs / 1e6));
+                Log.i(LOG_TAG, "L_LAUNCH_REJECT status=" + LaunchBridgePolicy.STATUS_INVALID_TARGET
+                        + " pkg=" + pkg + " isIntent=" + isIntent
+                        + " callerUid=" + callingUid + " homeUid=" + homeUid);
             }
-            return replyBundle(false, adm.status);
+            return replyBundle(false, LaunchBridgePolicy.STATUS_INVALID_TARGET);
+        }
+        if (clickElapsedNs <= 0L || recvNs < clickElapsedNs) {
+            if (HookSettings.logsEnabled()) {
+                Log.i(LOG_TAG, "L_LAUNCH_REJECT status=" + LaunchBridgePolicy.STATUS_INVALID_TS
+                        + " pkg=" + pkg + " isIntent=" + isIntent
+                        + " callerUid=" + callingUid + " homeUid=" + homeUid);
+            }
+            return replyBundle(false, LaunchBridgePolicy.STATUS_INVALID_TS);
         }
 
         // Snapshot minimal data before returning ACK immediately (<2ms).
@@ -356,31 +379,51 @@ final class PrivilegedLaunchRunner {
         final float iconCornerR = extras.getFloat("cornerR", 38f);
         final Bitmap iconBitmap = extras.getParcelable("iconBitmap");
         final Intent incomingIntent = extras.containsKey("intent") ? (Intent) extras.getParcelable("intent") : null;
-        final boolean isIntent = extras.getBoolean("isIntent", false);
         final int flags = extras.getInt("flags", 0);
 
+        // Never pollute the 150ms dedupe table when the runner is unavailable.
+        if (runnerHandler == null || iconRect == null || iconRect.isEmpty()) {
+            return replyBundle(false, LaunchBridgePolicy.STATUS_SERVICE_UNAVAILABLE);
+        }
         if (cachedRemoteTransition == null) {
             initRemoteTransitionCache(refs);
         }
-        if (cachedRemoteTransition == null || runnerHandler == null || iconRect == null || iconRect.isEmpty()) {
+        if (cachedRemoteTransition == null) {
             return replyBundle(false, LaunchBridgePolicy.STATUS_SERVICE_UNAVAILABLE);
         }
 
-        final PendingLaunch pl = new PendingLaunch(
-                pkg, cls, clickElapsedNs, recvNs,
-                new RectF(iconRect), iconCornerR, iconBitmap);
-        pendingLaunch = pl;
+        final long admitNowNs = SystemClock.elapsedRealtimeNanos();
+        LaunchBridgePolicy.AdmissionResult adm = ADMISSION.admit(
+                callingUid, homeUid, breaker, clickElapsedNs, admitNowNs, pkg, cls);
+        if (!adm.admitted) {
+            if (HookSettings.logsEnabled()) {
+                Log.i(LOG_TAG, "L_LAUNCH_REJECT status=" + adm.status
+                        + " pkg=" + pkg + " isIntent=" + isIntent
+                        + " callerUid=" + callingUid + " homeUid=" + homeUid
+                        + " ageMs=" + String.format(java.util.Locale.US, "%.3f", adm.ageNs / 1e6));
+            }
+            return replyBundle(false, adm.status);
+        }
 
-        runnerHandler.postAtFrontOfQueue(new Runnable() {
+        final PendingLaunch pl = new PendingLaunch(
+                pkg, cls, clickElapsedNs, admitNowNs,
+                new RectF(iconRect), iconCornerR, iconBitmap, isIntent);
+        PENDING_LAUNCHES.put(pkg, cls, admitNowNs, pl);
+
+        if (!runnerHandler.postAtFrontOfQueue(new Runnable() {
             @Override
             public void run() {
-                issuePrivilegedStart(pl, incomingIntent, isIntent, flags);
+                issuePrivilegedStart(pl, incomingIntent, flags);
             }
-        });
+        })) {
+            PENDING_LAUNCHES.removeIfSame(pkg, cls, pl);
+            ADMISSION.forgetIfSame(pkg, cls, clickElapsedNs);
+            return replyBundle(false, LaunchBridgePolicy.STATUS_SERVICE_UNAVAILABLE);
+        }
 
         if (HookSettings.logsEnabled()) {
             long ackNs = SystemClock.elapsedRealtimeNanos();
-            Log.i(LOG_TAG, "L_LAUNCH_ACK pkg=" + pkg
+            Log.i(LOG_TAG, "L_LAUNCH_ACK pkg=" + pkg + " isIntent=" + isIntent
                     + " ageMs=" + String.format(java.util.Locale.US, "%.3f", adm.ageNs / 1e6)
                     + " srvMs=" + String.format(java.util.Locale.US, "%.3f", (ackNs - recvNs) / 1e6));
         }
@@ -388,21 +431,31 @@ final class PrivilegedLaunchRunner {
         return replyBundle(true, LaunchBridgePolicy.STATUS_OK);
     }
 
-    private static void issuePrivilegedStart(PendingLaunch pl, Intent incomingIntent,
-                                             boolean isIntent, int flags) {
+    private static void discardPending(PendingLaunch pl) {
+        if (pl != null) {
+            PENDING_LAUNCHES.removeIfSame(pl.pkg, pl.cls, pl);
+        }
+    }
+
+    private static void issuePrivilegedStart(PendingLaunch pl, Intent incomingIntent, int flags) {
         Context ctx = appContext;
         GestureBridgeSymbols.LaunchBridgeRefs r = refs;
         Object rt = cachedRemoteTransition;
-        if (ctx == null || r == null || rt == null) return;
+        if (ctx == null || r == null || rt == null) {
+            discardPending(pl);
+            return;
+        }
 
         // Explicit server-side safety assertion: NEVER launch com.android.launcher/.Launcher or Niagara.
         if (!LaunchBridgePolicy.isSafeServerTarget(pl.pkg, pl.cls)) {
-            Log.w(LOG_TAG, "L_ABORT_UNSAFE_TARGET pkg=" + pl.pkg + " cls=" + pl.cls);
+            Log.w(LOG_TAG, "L_ABORT_UNSAFE_TARGET pkg=" + pl.pkg + " cls=" + pl.cls
+                    + " isIntent=" + pl.isIntent);
+            discardPending(pl);
             return;
         }
         try {
             Intent launch;
-            if (isIntent && incomingIntent != null) {
+            if (pl.isIntent && incomingIntent != null) {
                 launch = new Intent(incomingIntent);
                 if (launch.getComponent() == null) {
                     launch.setComponent(new ComponentName(pl.pkg, pl.cls));
@@ -415,12 +468,13 @@ final class PrivilegedLaunchRunner {
             launch.setSourceBounds(null);
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             if ((flags & LaunchBridgePolicy.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0) {
+                discardPending(pl);
                 return;
             }
             // Defensive in-flight same-taskId CLOSING -> OPENING in-place retarget branch.
             if (GestureDirectorBridge.tryRetargetClosingToOpening(
                     pl.pkg, pl.cls, pl.iconRect, pl.iconCornerR, cachedDisplayCornerR)) {
-                if (pendingLaunch == pl) pendingLaunch = null;
+                discardPending(pl);
                 return;
             }
             ActivityOptions opts = (ActivityOptions) r.makeRemoteTransitionMethod.invoke(null, rt);
@@ -428,15 +482,15 @@ final class PrivilegedLaunchRunner {
             ctx.startActivity(launch, opts.toBundle());
             long afterStartNs = SystemClock.elapsedRealtimeNanos();
             if (HookSettings.logsEnabled()) {
-                Log.i(LOG_TAG, "L_LAUNCH_ISSUED pkg=" + pl.pkg
+                Log.i(LOG_TAG, "L_LAUNCH_ISSUED pkg=" + pl.pkg + " isIntent=" + pl.isIntent
                         + " clickToStartMs=" + String.format(java.util.Locale.US, "%.3f",
                         (beforeStartNs - pl.clickElapsedNs) / 1e6)
                         + " startCallMs=" + String.format(java.util.Locale.US, "%.3f",
                         (afterStartNs - beforeStartNs) / 1e6));
             }
         } catch (Throwable t) {
-            Log.w(LOG_TAG, "L_LAUNCH_START_ERR pkg=" + pl.pkg + " err=" + t);
-            if (pendingLaunch == pl) pendingLaunch = null;
+            Log.w(LOG_TAG, "L_LAUNCH_START_ERR pkg=" + pl.pkg + " isIntent=" + pl.isIntent + " err=" + t);
+            discardPending(pl);
         }
     }
 
@@ -444,8 +498,6 @@ final class PrivilegedLaunchRunner {
                                                final SurfaceControl.Transaction startT,
                                                final Object finishCb) {
         final GestureBridgeSymbols.LaunchBridgeRefs r = refs;
-        final PendingLaunch pl = pendingLaunch;
-        pendingLaunch = null;
 
         if (r == null || info == null || startT == null || finishCb == null || mainHandler == null) {
             safeFinishRaw(startT, finishCb);
@@ -457,13 +509,13 @@ final class PrivilegedLaunchRunner {
         mainHandler.postAtFrontOfQueue(new Runnable() {
             @Override
             public void run() {
-                startCk2AnimationOnRunner(r, pl, info, startT, finishCb);
+                startCk2AnimationOnRunner(r, info, startT, finishCb);
             }
         });
     }
 
     private static void startCk2AnimationOnRunner(GestureBridgeSymbols.LaunchBridgeRefs r,
-                                                  PendingLaunch pl, Object info,
+                                                  Object info,
                                                   SurfaceControl.Transaction startT,
                                                   final Object finishCb) {
         final long startEntryNs = SystemClock.elapsedRealtimeNanos();
@@ -531,12 +583,13 @@ final class PrivilegedLaunchRunner {
             }
             evictOldestIfAtCapacity();
 
-            // Match pending payload to the opening package if available.
-            if (pl != null && topComp != null && pl.pkg != null
-                    && !pl.pkg.equals(topComp.getPackageName())) {
-                Log.w(LOG_TAG, "L_ANIM_PKG_MISMATCH expected=" + pl.pkg + " actual=" + topComp.getPackageName());
-                pl = null;
-            }
+            // Consume the best pending payload only after confirming a valid non-HOME openLeash.
+            String actualPkg = topComp != null ? topComp.getPackageName() : null;
+            String actualCls = topComp != null ? topComp.getClassName() : null;
+            LaunchBridgePolicy.PendingMatch<PendingLaunch> match =
+                    PENDING_LAUNCHES.consumeBestMatch(actualPkg, actualCls, startEntryNs);
+            String matchMode = match.mode;
+            PendingLaunch pl = match.payload;
 
             DisplayMetrics dm = appContext != null ? appContext.getResources().getDisplayMetrics() : null;
             final float fullW = (endBounds != null && endBounds.width() > 0)
@@ -640,6 +693,8 @@ final class PrivilegedLaunchRunner {
                 long clickToAnimNs = pl != null ? (startEntryNs - pl.clickElapsedNs) : -1L;
                 Log.i(LOG_TAG, "L_ANIM_START taskId=" + slotTaskId + " gen=" + gen
                         + " comp=" + (topComp != null ? topComp.flattenToShortString() : "null")
+                        + " matchMode=" + matchMode
+                        + " isIntent=" + (pl != null ? pl.isIntent : "none")
                         + " iconRect=" + startRect.toShortString()
                         + " startR=" + String.format(java.util.Locale.US, "%.1f", startCornerR)
                         + " dispR=" + String.format(java.util.Locale.US, "%.1f", displayCornerR)

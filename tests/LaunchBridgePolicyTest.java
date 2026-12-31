@@ -20,6 +20,8 @@ public final class LaunchBridgePolicyTest {
         testLaunchFilter();
         testIconRectValidation();
         testServerAdmissionTtlAndDedupe();
+        testServerPrecheckAndForget();
+        testPendingLaunchStore();
         testSingleShotGateAndFallback();
         testIconScaleAndCornerEstimation();
         testWindowCornerClamp();
@@ -181,6 +183,159 @@ public final class LaunchBridgePolicyTest {
                 10481, 10481, false, t0 + 10_000_000L, t0,
                 "com.coloros.filemanager", "com.coloros.filemanager.Main");
         check(!future.admitted && LaunchBridgePolicy.STATUS_INVALID_TS.equals(future.status), "future ts rejected");
+    }
+
+    private static void testServerPrecheckAndForget() {
+        LaunchBridgePolicy.ServerAdmissionTracker tracker = new LaunchBridgePolicy.ServerAdmissionTracker();
+        check(LaunchBridgePolicy.STATUS_UNAUTH_UID.equals(tracker.precheck(0, 0, false)),
+                "precheck missing home uid");
+        check(LaunchBridgePolicy.STATUS_UNAUTH_UID.equals(tracker.precheck(2000, 10481, false)),
+                "precheck wrong uid");
+        check(LaunchBridgePolicy.STATUS_BREAKER_TRIPPED.equals(tracker.precheck(10481, 10481, true)),
+                "precheck breaker tripped");
+        check(tracker.precheck(10481, 10481, false) == null, "precheck normal pass");
+
+        long click = 1_000_000_000L;
+        String pkg = "com.coloros.calculator";
+        String cls = "com.coloros.calculator.Calculator";
+        LaunchBridgePolicy.AdmissionResult ok = tracker.admit(
+                10481, 10481, false, click, click + 2_000_000L, pkg, cls);
+        check(ok.admitted, "initial admit ok");
+
+        // Wrong click timestamp must not evict another click's dedupe entry.
+        tracker.forgetIfSame(pkg, cls, click + 1L);
+        LaunchBridgePolicy.AdmissionResult dup = tracker.admit(
+                10481, 10481, false, click, click + 3_000_000L, pkg, cls);
+        check(!dup.admitted && LaunchBridgePolicy.STATUS_DUPLICATE.equals(dup.status),
+                "wrong timestamp rollback keeps dedupe entry");
+
+        // Exact rollback clears only this click so a retry is admitted.
+        tracker.forgetIfSame(pkg, cls, click);
+        LaunchBridgePolicy.AdmissionResult retry = tracker.admit(
+                10481, 10481, false, click, click + 4_000_000L, pkg, cls);
+        check(retry.admitted, "exact timestamp rollback allows retry");
+    }
+
+    private static void testPendingLaunchStore() {
+        check(LaunchBridgePolicy.MAX_PENDING_LAUNCHES == 4, "MAX_PENDING_LAUNCHES=4");
+        check(LaunchBridgePolicy.PENDING_LAUNCH_TTL_NS == 1_500_000_000L, "PENDING_LAUNCH_TTL_NS=1.5s");
+        check("exact".equals(LaunchBridgePolicy.MATCH_EXACT), "MATCH_EXACT");
+        check("pkg_fallback".equals(LaunchBridgePolicy.MATCH_PKG_FALLBACK), "MATCH_PKG_FALLBACK");
+        check("none".equals(LaunchBridgePolicy.MATCH_NONE), "MATCH_NONE");
+
+        LaunchBridgePolicy.PendingLaunchStore<String> store =
+                new LaunchBridgePolicy.PendingLaunchStore<>(
+                        LaunchBridgePolicy.MAX_PENDING_LAUNCHES,
+                        LaunchBridgePolicy.PENDING_LAUNCH_TTL_NS);
+
+        // Invalid arguments rejected.
+        check(!store.put(null, "C", 100L, "p"), "null pkg rejected");
+        check(!store.put("", "C", 100L, "p"), "empty pkg rejected");
+        check(!store.put("P", null, 100L, "p"), "null cls rejected");
+        check(!store.put("P", "", 100L, "p"), "empty cls rejected");
+        check(!store.put("P", "C", 100L, null), "null payload rejected");
+        LaunchBridgePolicy.PendingMatch<String> empty = store.consumeBestMatch("P", "C", 200L);
+        check(empty.payload == null && LaunchBridgePolicy.MATCH_NONE.equals(empty.mode),
+                "empty store returns none");
+        check(LaunchBridgePolicy.PendingMatch.none().payload == null
+                && LaunchBridgePolicy.MATCH_NONE.equals(LaunchBridgePolicy.PendingMatch.none().mode),
+                "PendingMatch.none()");
+
+        // A/B interleaved out-of-order exact consumption.
+        check(store.put("pA", "cA1", 100L, "A1"), "put A1");
+        check(store.put("pB", "cB1", 200L, "B1"), "put B1");
+        check(store.put("pA", "cA2", 300L, "A2"), "put A2");
+        LaunchBridgePolicy.PendingMatch<String> a2 = store.consumeBestMatch("pA", "cA2", 350L);
+        check("A2".equals(a2.payload) && LaunchBridgePolicy.MATCH_EXACT.equals(a2.mode), "exact A2");
+        LaunchBridgePolicy.PendingMatch<String> b1 = store.consumeBestMatch("pB", "cB1", 360L);
+        check("B1".equals(b1.payload) && LaunchBridgePolicy.MATCH_EXACT.equals(b1.mode), "exact B1");
+        LaunchBridgePolicy.PendingMatch<String> a1 = store.consumeBestMatch("pA", "cA1", 370L);
+        check("A1".equals(a1.payload) && LaunchBridgePolicy.MATCH_EXACT.equals(a1.mode), "exact A1");
+
+        // Miss must not drop existing entries.
+        check(store.put("pA", "cA", 100L, "A1"), "put A1 again");
+        check(store.consumeBestMatch("pZ", "cZ", 110L).mode.equals(LaunchBridgePolicy.MATCH_NONE),
+                "miss returns none");
+        check("A1".equals(store.consumeBestMatch("pA", "cA", 120L).payload), "entry survives miss");
+
+        // Same-package FIFO pkg_fallback.
+        check(store.put("pA", "c1", 100L, "A1"), "put c1");
+        check(store.put("pA", "c2", 200L, "A2"), "put c2");
+        LaunchBridgePolicy.PendingMatch<String> fb1 = store.consumeBestMatch("pA", "cUnknown", 250L);
+        check("A1".equals(fb1.payload) && LaunchBridgePolicy.MATCH_PKG_FALLBACK.equals(fb1.mode),
+                "FIFO pkg_fallback first");
+        LaunchBridgePolicy.PendingMatch<String> fb2 = store.consumeBestMatch("pA", "cUnknown", 260L);
+        check("A2".equals(fb2.payload) && LaunchBridgePolicy.MATCH_PKG_FALLBACK.equals(fb2.mode),
+                "FIFO pkg_fallback second");
+        check(LaunchBridgePolicy.MATCH_NONE.equals(store.consumeBestMatch("pA", "cUnknown", 270L).mode),
+                "FIFO exhausted");
+
+        // admitted > now entries are skipped, never deleted.
+        check(store.put("pF", "cF", 500L, "F"), "put future exact");
+        check(store.consumeBestMatch("pF", "cF", 400L).mode.equals(LaunchBridgePolicy.MATCH_NONE),
+                "future exact skipped");
+        check("F".equals(store.consumeBestMatch("pF", "cF", 500L).payload), "future exact survives");
+        check(store.put("pB", "cOld", 100L, "O"), "put old B");
+        check(store.put("pB", "cFuture", 500L, "F2"), "put future B");
+        LaunchBridgePolicy.PendingMatch<String> fbOld = store.consumeBestMatch("pB", "cMissing", 400L);
+        check("O".equals(fbOld.payload) && LaunchBridgePolicy.MATCH_PKG_FALLBACK.equals(fbOld.mode),
+                "fallback skips future B");
+        check("F2".equals(store.consumeBestMatch("pB", "cFuture", 500L).payload), "future B survives");
+
+        // Out-of-order older timestamp insertion evicts itself, never newer entries.
+        check(store.put("p1", "c1", 100L, "N1"), "put N1");
+        check(store.put("p2", "c2", 200L, "N2"), "put N2");
+        check(store.put("p3", "c3", 300L, "N3"), "put N3");
+        check(store.put("p4", "c4", 400L, "N4"), "put N4");
+        check(store.put("p0", "c0", 50L, "OLD"), "put older OLD");
+        check(LaunchBridgePolicy.MATCH_NONE.equals(store.consumeBestMatch("p0", "c0", 600L).mode),
+                "oldest OLD evicted");
+        check("N1".equals(store.consumeBestMatch("p1", "c1", 600L).payload), "N1 survives");
+        check("N2".equals(store.consumeBestMatch("p2", "c2", 600L).payload), "N2 survives");
+        check("N3".equals(store.consumeBestMatch("p3", "c3", 600L).payload), "N3 survives");
+        check("N4".equals(store.consumeBestMatch("p4", "c4", 600L).payload), "N4 survives");
+
+        // Refreshing the same key updates its admitted timestamp.
+        check(store.put("pR", "cR", 100L, "v1"), "put v1");
+        check(store.put("pR", "cR", 200L, "v2"), "put v2");
+        check(LaunchBridgePolicy.MATCH_NONE.equals(store.consumeBestMatch("pR", "cR", 150L).mode),
+                "refreshed key not consumable before new admit time");
+        check("v2".equals(store.consumeBestMatch("pR", "cR", 200L).payload), "refreshed key returns v2");
+
+        // Capacity 4: 5th distinct entry evicts oldest admittedElapsedNs.
+        check(store.put("q1", "c1", 100L, "Q1"), "put Q1");
+        check(store.put("q2", "c2", 200L, "Q2"), "put Q2");
+        check(store.put("q3", "c3", 300L, "Q3"), "put Q3");
+        check(store.put("q4", "c4", 400L, "Q4"), "put Q4");
+        check(store.put("q5", "c5", 500L, "Q5"), "put Q5");
+        check(LaunchBridgePolicy.MATCH_NONE.equals(store.consumeBestMatch("q1", "c1", 600L).mode),
+                "oldest Q1 evicted at capacity 4");
+        check("Q2".equals(store.consumeBestMatch("q2", "c2", 600L).payload), "Q2 kept");
+        check("Q3".equals(store.consumeBestMatch("q3", "c3", 600L).payload), "Q3 kept");
+        check("Q4".equals(store.consumeBestMatch("q4", "c4", 600L).payload), "Q4 kept");
+        check("Q5".equals(store.consumeBestMatch("q5", "c5", 600L).payload), "Q5 kept");
+
+        // removeIfSame matches by reference identity only.
+        check(store.put("pX", "cX", 100L, "v1"), "put X v1");
+        check(store.put("pX", "cX", 200L, "v2"), "put X v2");
+        check(!store.removeIfSame("pX", "cX", "v1"), "old reference rollback rejected");
+        check(!store.removeIfSame("pX", "cX", new String("v2")), "equal but different reference rejected");
+        check(store.removeIfSame("pX", "cX", "v2"), "same reference rollback accepted");
+        check(LaunchBridgePolicy.MATCH_NONE.equals(store.consumeBestMatch("pX", "cX", 300L).mode),
+                "rollback removed entry");
+
+        // Exact TTL boundary and TTL+1ns expiry.
+        LaunchBridgePolicy.PendingLaunchStore<String> ttlStore =
+                new LaunchBridgePolicy.PendingLaunchStore<>(4, LaunchBridgePolicy.PENDING_LAUNCH_TTL_NS);
+        long base = 1_000L;
+        check(ttlStore.put("pT", "cT", base, "T"), "put TTL entry");
+        check("T".equals(ttlStore.consumeBestMatch("pT", "cT",
+                base + LaunchBridgePolicy.PENDING_LAUNCH_TTL_NS).payload),
+                "exact TTL boundary still valid");
+        check(ttlStore.put("pT", "cT", base, "T2"), "put TTL+1 entry");
+        check(LaunchBridgePolicy.MATCH_NONE.equals(ttlStore.consumeBestMatch("pT", "cT",
+                base + LaunchBridgePolicy.PENDING_LAUNCH_TTL_NS + 1L).mode),
+                "TTL+1ns expired");
     }
 
     private static void testSingleShotGateAndFallback() {

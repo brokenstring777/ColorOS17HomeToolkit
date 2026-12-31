@@ -154,6 +154,11 @@ final class NiagaraLaunchSymbols {
             }
 
             // Verify boolean isIntent field on superclass.
+            // Bytecode note (bitpit.launcher 1.16.44(1651)): QgwtZzVovWNWr3OAZ7b actually encodes
+            // isPrimaryUser (true on PRIMARY -> Context.startActivity(Intent); false on
+            // WORK/PRIVATE_SPACE/clone -> LauncherApps.startMainActivity; non-0 users are already
+            // passed through natively as secondary_user earlier in the hook). Keep field/log names
+            // unchanged for Batch 1 and unit-test compatibility.
             Field isIntentF = findFieldInHierarchy(itemCls, t.isIntentFieldName, boolean.class);
             if (isIntentF == null || Modifier.isStatic(isIntentF.getModifiers())) {
                 err.append("isIntent boolean field missing");

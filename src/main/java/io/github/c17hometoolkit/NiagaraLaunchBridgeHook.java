@@ -260,6 +260,10 @@ final class NiagaraLaunchBridgeHook {
         if (launchCtx == null) launchCtx = appContext;
         if (launchCtx == null || clickedView == null) return;
 
+        // Retained name `isIntent` for log/contract compatibility; on bitpit.launcher 1.16.44(1651)
+        // bytecode shows QgwtZzVovWNWr3OAZ7b means isPrimaryUser (true on PRIMARY ->
+        // Context.startActivity(Intent); false on WORK/PRIVATE_SPACE/clone ->
+        // LauncherApps.startMainActivity, with non-0 users bypassed as secondary_user upstream).
         boolean isIntent;
         String targetPkg = null;
         String targetCls = null;
@@ -304,6 +308,10 @@ final class NiagaraLaunchBridgeHook {
 
         // Only handle primary user 0 for now; work-profile apps fall back cleanly to native.
         if (userHandle != null && !userHandle.equals(android.os.Process.myUserHandle())) {
+            if (logsEnabled(launchCtx)) {
+                Log.i(LOG_TAG, "NIA_FILTER_PASS_NATIVE pkg=" + targetPkg
+                        + " isIntent=" + isIntent + " reason=secondary_user");
+            }
             return;
         }
 
@@ -406,7 +414,8 @@ final class NiagaraLaunchBridgeHook {
             if (gate.tryAcquireRemote()) {
                 param.setResult(null);
                 if (logsEnabled(launchCtx)) {
-                    Log.i(LOG_TAG, "NIA_SUPPRESSED_DUP pkg=" + targetPkg + " status=" + status);
+                    Log.i(LOG_TAG, "NIA_SUPPRESSED_DUP pkg=" + targetPkg
+                            + " isIntent=" + isIntent + " status=" + status);
                 }
             }
             return;

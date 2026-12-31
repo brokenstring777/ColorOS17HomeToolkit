@@ -256,7 +256,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                     () -> InterruptHandoverAdapter.install(loader, symbols, activeVersionCode));
             HookInstall.runGroup(DualFlexibleSpreadHook.GROUP_ID,
                     DualFlexibleSpreadHook.GROUP_LABEL, 1,
-                    () -> DualFlexibleSpreadHook.install(loader, symbols));
+                    () -> DualFlexibleSpreadHook.install(app, loader, symbols));
 
             if (!HealthTracker.hasUnsettledGroups()) {
                 launcherAllSettled = true;
@@ -1322,6 +1322,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                         param.setResult(null);
                         HookSettings.log(TAG + "deferred Home launch for landscape trigger animation (q2="
                                 + selectedType + ", inSelected=" + inSelected + ")");
+                        DualFlexibleSpreadHook.noteLandscapeTriggerDeferred();
                     } catch (Throwable error) {
                         reportFailure(failed, "landscape deferred-home L2", error);
                     }
@@ -1384,6 +1385,7 @@ public final class ColorOS17HomeToolkitHook extends XposedModule {
                                 rv.setAlpha(1.0f);
                             }
                             HookSettings.log(TAG + "dropped deferred Home launch on animation cancel");
+                            DualFlexibleSpreadHook.clearLandscapeTriggerDeferred();
                         }
                     } catch (Throwable error) {
                         reportFailure(failed, "landscape deferred-home cancel", error);
