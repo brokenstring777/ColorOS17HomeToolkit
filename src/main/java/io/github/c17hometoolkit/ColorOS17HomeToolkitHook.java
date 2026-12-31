@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ColorOS17HomeToolkitHook extends XposedModule {
     private static final String TAG = "C17HomeToolkit: ";
     /** Bumped whenever the hook set changes; appears in every install log line. */
-    private static final String API_TAG = "v1.9.0 ";
+    private static final String API_TAG = "v1.9.1 ";
     /** Stock OplusLauncher package names across ColorOS builds. */
     private static final String[] TARGET_PACKAGES = {DefaultHomePolicy.STOCK, DefaultHomePolicy.STOCK_ALT};
     private static final String PANEL_TAG = "c17_injected_multi_trigger_panel";
